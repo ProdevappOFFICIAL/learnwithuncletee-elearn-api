@@ -5,6 +5,7 @@
 const PRODUCTION_ORIGINS = [
   'https://www.learnwithuncletee.org',
   'https://learnwithuncletee.org',
+  'https://elearning.learnwithuncletee.org',
   'https://blog.learnwithuncletee.org',
   'https://www.blog.learnwithuncletee.org',
 ];
