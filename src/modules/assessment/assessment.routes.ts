@@ -8,6 +8,8 @@ import {
   PracticeAdminService,
   QuestionsService,
 } from './assessment.service';
+import { listEnvelope } from '../../utils/pagination';
+import { QuestionScanService } from './question-scan.service';
 
 const router = Router();
 
@@ -116,7 +118,14 @@ router.get(
   '/questions',
   requirePermission('assessments.questions'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await QuestionsService.list(req.query) });
+    listEnvelope(res, await QuestionsService.list(req.query));
+  }),
+);
+router.post(
+  '/questions/bulk',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await QuestionsService.bulk(req.body ?? {}) });
   }),
 );
 router.get(
@@ -153,6 +162,48 @@ router.delete(
   requirePermission('assessments.questions'),
   wrap(async (req, res) => {
     res.json({ success: true, message: 'Question deleted.', data: await QuestionsService.remove(String(req.params.id)) });
+  }),
+);
+
+// ── AI question scanner ────────────────────────────────────────────────────────
+router.post(
+  '/question-scans',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    const data = await QuestionScanService.create(req.body ?? {}, req.elearn!.userId);
+    res.status(201).json({ success: true, message: 'Question scan started.', data });
+  }),
+);
+router.get(
+  '/question-scans/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await QuestionScanService.get(String(req.params.id)) });
+  }),
+);
+router.post(
+  '/question-scans/:id/retry',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, message: 'Scan restarted.', data: await QuestionScanService.retry(String(req.params.id)) });
+  }),
+);
+router.post(
+  '/question-scans/:id/import',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      message: 'Selected questions added.',
+      data: await QuestionScanService.importQuestions(String(req.params.id), req.body ?? {}),
+    });
+  }),
+);
+router.delete(
+  '/question-scans/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, message: 'Scan removed.', data: await QuestionScanService.remove(String(req.params.id)) });
   }),
 );
 
@@ -213,7 +264,14 @@ router.get(
   '/attempts',
   requirePermission('assessments.attempts'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await PracticeAdminService.listAttempts(req.query) });
+    listEnvelope(res, await PracticeAdminService.listAttempts(req.query));
+  }),
+);
+router.post(
+  '/attempts/bulk',
+  requirePermission('assessments.attempts'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await PracticeAdminService.bulkAttempts(req.body ?? {}) });
   }),
 );
 

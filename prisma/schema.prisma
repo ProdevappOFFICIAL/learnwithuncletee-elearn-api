@@ -120,7 +120,26 @@ model Subject {
   lessons     Lesson[]
   videos      VideoLesson[]
   questions   Question[]
+  topics      Topic[]
   threads     QaThread[]
+}
+
+model Topic {
+  id          String        @id @default(uuid())
+  subjectId   String
+  subject     Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  name        String
+  slug        String
+  description String        @default("")
+  order       Int           @default(0)
+  status      ContentStatus @default(PUBLISHED)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  questions Question[]
+
+  @@unique([subjectId, slug])
+  @@index([subjectId, order])
 }
 
 model Lesson {
@@ -269,7 +288,8 @@ model Question {
   subjectId     String
   subject       Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
   questionType  QuestionType  @default(OBJECTIVE)
-  topic         String        @default("")
+  topicId       String?
+  topic         Topic?        @relation(fields: [topicId], references: [id], onDelete: SetNull)
   question      String
   options       Json          @default("[]")
   answerIndex   Int?
@@ -286,6 +306,7 @@ model Question {
   cbtSessionQuestions CbtSessionQuestion[]
 
   @@index([subjectId, status])
+  @@index([topicId])
   @@index([examTypeId, examYearId, subjectId, status], map: "Question_scope_idx")
 }
 
@@ -448,7 +469,8 @@ model Article {
   slug        String        @unique
   title       String
   excerpt     String        @default("")
-  /// Paragraphs separated by blank lines.
+  coverUrl    String?
+  /// Markdown body (plain paragraphs are valid markdown).
   body        String        @default("")
   category    String        @default("Study Skills")
   emoji       String        @default("📚")
@@ -482,6 +504,51 @@ model ElearnSetting {
   key       String   @id
   value     Json
   updatedAt DateTime @updatedAt
+}
+
+// ─── AI question scan jobs ─────────────────────────────────────────────────────
+
+enum QuestionScanStatus {
+  QUEUED
+  PROCESSING
+  REVIEW_READY
+  FAILED
+  IMPORTED
+}
+
+model QuestionScanJob {
+  id          String            @id @default(uuid())
+  createdById String
+  examTypeId  String
+  examYearId  String
+  subjectId   String
+  status      QuestionScanStatus @default(QUEUED)
+  stage       String            @default("")
+  progress    Int               @default(0)
+  message     String            @default("")
+  error       String?
+  result      Json?
+  usage       Json?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  pages QuestionScanPage[]
+
+  @@index([createdById, createdAt])
+  @@index([status])
+}
+
+model QuestionScanPage {
+  id        String          @id @default(uuid())
+  jobId     String
+  job       QuestionScanJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  pageIndex Int
+  name      String
+  mimeType  String          @default("image/jpeg")
+  dataUrl   String
+  createdAt DateTime        @default(now())
+
+  @@index([jobId, pageIndex])
 }
 
 // ─── Learner progress ──────────────────────────────────────────────────────────

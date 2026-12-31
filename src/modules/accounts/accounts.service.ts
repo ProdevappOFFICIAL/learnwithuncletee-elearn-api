@@ -6,6 +6,7 @@ import {
   validatePasswordStrength,
 } from '../../utils/auth.utils';
 import { serializeUser } from '../../utils/serializers';
+import { pagedMeta, parsePaging, wantsPagination } from '../../utils/pagination';
 import {
   ALL_PERMISSION_KEYS,
   ELEARN_PERMISSIONS,
@@ -87,6 +88,20 @@ export const AccountsService = {
         { email: { contains: q, mode: 'insensitive' } },
       ];
     }
+    if (wantsPagination(query)) {
+      const { page, limit, skip } = parsePaging(query);
+      const [total, rows] = await Promise.all([
+        prisma.elearnUser.count({ where }),
+        prisma.elearnUser.findMany({
+          where,
+          include: accountInclude,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: limit,
+        }),
+      ]);
+      return { rows: rows.map(serializeAccount), meta: pagedMeta(total, page, limit) };
+    }
     const rows = await prisma.elearnUser.findMany({
       where,
       include: accountInclude,
@@ -94,6 +109,38 @@ export const AccountsService = {
       take: 300,
     });
     return rows.map(serializeAccount);
+  },
+
+  async bulk(roleInput: unknown, input: any, actor: { userId: string }) {
+    const role = parseRole(roleInput);
+    const ids: string[] = Array.from(
+      new Set((Array.isArray(input?.ids) ? input.ids : []).map((id: any) => String(id ?? '')).filter(Boolean)),
+    );
+    if (ids.length === 0) throw { status: 400, message: 'Select at least one account.' };
+    if (ids.length > 200) throw { status: 400, message: 'Select 200 accounts or fewer at a time.' };
+    const action = String(input?.action ?? '').trim().toLowerCase();
+    if (!['activate', 'approve', 'suspend', 'delete'].includes(action)) {
+      throw { status: 400, message: 'Unsupported bulk action.' };
+    }
+    const succeeded: string[] = [];
+    const failed: Array<{ id: string; message: string }> = [];
+    for (const id of ids) {
+      try {
+        const target = await prisma.elearnUser.findUnique({ where: { id }, select: { role: true, status: true } });
+        if (!target) throw { status: 404, message: 'Account not found.' };
+        if (target.role !== role) throw { status: 400, message: 'Account role does not match this list.' };
+        if (action === 'delete') {
+          await this.remove(id, actor);
+        } else {
+          const status = action === 'suspend' ? 'SUSPENDED' : 'ACTIVE';
+          await this.update(id, { status }, actor);
+        }
+        succeeded.push(id);
+      } catch (err: any) {
+        failed.push({ id, message: err?.message ?? 'Action failed.' });
+      }
+    }
+    return { succeeded, failed };
   },
 
   async createStaff(roleInput: 'ADMIN' | 'MEMBER', input: any) {

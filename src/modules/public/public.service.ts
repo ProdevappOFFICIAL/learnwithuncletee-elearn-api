@@ -24,7 +24,7 @@ const videoInclude = {
   subject: true,
   chapters: { orderBy: { order: 'asc' as const } },
 } as const;
-const questionInclude = { subject: true, examType: true, examYear: true } as const;
+const questionInclude = { subject: true, examType: true, examYear: true, topic: true } as const;
 const examInclude = {
   questions: {
     orderBy: { order: 'asc' as const },
@@ -356,11 +356,11 @@ export const PublicService = {
     if (['OBJECTIVE', 'THEORY', 'PRACTICAL'].includes(questionTypeRaw)) {
       where.questionType = enumQuestionType(questionTypeRaw);
     }
-    if (topic) where.topic = { contains: topic, mode: 'insensitive' };
+    if (topic) where.topic = { name: { contains: topic, mode: 'insensitive' } };
     if (q) {
       where.OR = [
         { question: { contains: q, mode: 'insensitive' } },
-        { topic: { contains: q, mode: 'insensitive' } },
+        { topic: { name: { contains: q, mode: 'insensitive' } } },
         { explanation: { contains: q, mode: 'insensitive' } },
       ];
     }
@@ -379,15 +379,10 @@ export const PublicService = {
         include: examTypeInclude,
         orderBy: [{ order: 'asc' }, { name: 'asc' }],
       }),
-      prisma.question.findMany({
-        where: {
-          status: 'PUBLISHED',
-          ...(subjectId ? { subjectId } : {}),
-          ...(examTypeId ? { examTypeId } : {}),
-        },
-        select: { topic: true },
-        distinct: ['topic'],
-        orderBy: { topic: 'asc' },
+      prisma.topic.findMany({
+        where: subjectId ? { subjectId } : {},
+        select: { name: true },
+        orderBy: [{ order: 'asc' }, { name: 'asc' }],
       }),
     ]);
     const pages = Math.max(1, Math.ceil(total / limit));
@@ -396,7 +391,7 @@ export const PublicService = {
       meta: { total, page, limit, pages },
       facets: {
         examTypes: examTypes.map(serializeExamType),
-        topics: topicRows.map((row) => row.topic).filter(Boolean),
+        topics: topicRows.map((row) => row.name).filter(Boolean),
       },
     };
   },
@@ -441,7 +436,10 @@ export const PublicService = {
         take: 12,
       }),
       prisma.question.findMany({
-        where: { status: 'PUBLISHED', OR: [{ question: contains }, { topic: contains }, { explanation: contains }] },
+        where: {
+          status: 'PUBLISHED',
+          OR: [{ question: contains }, { topic: { name: contains } }, { explanation: contains }],
+        },
         include: questionInclude,
         take: 12,
         orderBy: [{ examYear: { year: 'desc' } }, { order: 'asc' }],

@@ -1,12 +1,15 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requirePermission } from '../../middleware/rbac.middleware';
 import {
+  ContentBulkService,
   LessonsService,
   NewsService,
   SettingsService,
   SubjectsService,
+  TopicsService,
   VideosService,
 } from './content.service';
+import { listEnvelope } from '../../utils/pagination';
 
 const router = Router();
 
@@ -15,11 +18,77 @@ const wrap = (handler: Handler) => (req: Request, res: Response, next: NextFunct
   handler(req, res, next).catch(next);
 };
 
+// ── Bulk actions for content lists ─────────────────────────────────────────────
+router.post(
+  '/subjects/bulk',
+  requirePermission('content.subjects'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await ContentBulkService.run('subjects', req.body ?? {}) });
+  }),
+);
+router.post(
+  '/lessons/bulk',
+  requirePermission('content.lessons'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await ContentBulkService.run('lessons', req.body ?? {}) });
+  }),
+);
+router.post(
+  '/videos/bulk',
+  requirePermission('content.videos'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await ContentBulkService.run('videos', req.body ?? {}) });
+  }),
+);
+router.post(
+  '/news/bulk',
+  requirePermission('content.news'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await ContentBulkService.run('news', req.body ?? {}) });
+  }),
+);
+router.post(
+  '/topics/bulk',
+  requirePermission('content.topics'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await ContentBulkService.run('topics', req.body ?? {}) });
+  }),
+);
+
+// ── Topics ─────────────────────────────────────────────────────────────────────
+router.get(
+  '/topics',
+  wrap(async (req, res) => {
+    listEnvelope(res, await TopicsService.list(req.query));
+  }),
+);
+router.post(
+  '/topics',
+  requirePermission('content.topics'),
+  wrap(async (req, res) => {
+    res.status(201).json({ success: true, message: 'Topic created.', data: await TopicsService.create(req.body ?? {}) });
+  }),
+);
+router.patch(
+  '/topics/:id',
+  requirePermission('content.topics'),
+  wrap(async (req, res) => {
+    res.json({ success: true, message: 'Topic updated.', data: await TopicsService.update(String(req.params.id), req.body ?? {}) });
+  }),
+);
+router.delete(
+  '/topics/:id',
+  requirePermission('content.topics'),
+  wrap(async (req, res) => {
+    res.json({ success: true, message: 'Topic deleted.', data: await TopicsService.remove(String(req.params.id)) });
+  }),
+);
+
 // ── Subjects ───────────────────────────────────────────────────────────────────
 router.get(
   '/subjects',
   wrap(async (req, res) => {
-    res.json({ success: true, data: await SubjectsService.list(req.query) });
+    listEnvelope(res, await SubjectsService.list(req.query));
   }),
 );
 router.post(
@@ -49,7 +118,7 @@ router.get(
   '/lessons',
   requirePermission('content.lessons'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await LessonsService.list(req.query) });
+    listEnvelope(res, await LessonsService.list(req.query));
   }),
 );
 router.get(
@@ -90,7 +159,7 @@ router.get(
   '/videos',
   requirePermission('content.videos'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await VideosService.list(req.query) });
+    listEnvelope(res, await VideosService.list(req.query));
   }),
 );
 router.get(
@@ -127,7 +196,7 @@ router.get(
   '/news',
   requirePermission('content.news'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await NewsService.list(req.query) });
+    listEnvelope(res, await NewsService.list(req.query));
   }),
 );
 router.get(

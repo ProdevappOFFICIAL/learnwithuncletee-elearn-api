@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requirePermission } from '../../middleware/rbac.middleware';
 import { LeaderboardService, QaAdminService } from './community.service';
+import { listEnvelope } from '../../utils/pagination';
 
 const router = Router();
 
@@ -63,7 +64,7 @@ router.get(
   '/leaderboard',
   requirePermission('community.leaderboard'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await LeaderboardService.listWithIds(req.query) });
+    listEnvelope(res, await LeaderboardService.listWithIds(req.query));
   }),
 );
 

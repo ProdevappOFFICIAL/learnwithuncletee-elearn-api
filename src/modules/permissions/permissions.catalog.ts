@@ -21,6 +21,12 @@ export const ELEARN_PERMISSIONS: ElearnPermissionDef[] = [
     description: 'Create, edit and remove subjects shown across study and exam pages.',
   },
   {
+    key: 'content.topics',
+    label: 'Topics',
+    group: 'Content',
+    description: 'Create, edit and remove subject-scoped question topics.',
+  },
+  {
     key: 'content.lessons',
     label: 'Lessons',
     group: 'Content',

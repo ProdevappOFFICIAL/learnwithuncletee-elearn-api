@@ -364,6 +364,35 @@ async function main() {
   }
 
   // 5. Exam questions (existing past questions mapped to exam type/year + extra seed items)
+  const topicCache = new Map<string, string>();
+  const slugifyTopic = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'topic';
+  const ensureTopic = async (subjectId: string, rawName: string) => {
+    const name = String(rawName ?? '').trim().slice(0, 120);
+    if (!name) return null;
+    const key = `${subjectId}:${name.toLowerCase()}`;
+    if (topicCache.has(key)) return topicCache.get(key)!;
+    const existing = await prisma.topic.findFirst({
+      where: { subjectId, name: { equals: name, mode: 'insensitive' } },
+    });
+    if (existing) {
+      topicCache.set(key, existing.id);
+      return existing.id;
+    }
+    const baseSlug = slugifyTopic(name);
+    let slug = baseSlug;
+    let n = 2;
+    while (await prisma.topic.findUnique({ where: { subjectId_slug: { subjectId, slug } } })) {
+      slug = `${baseSlug}-${n}`;
+      n += 1;
+    }
+    const row = await prisma.topic.create({ data: { subjectId, name, slug } });
+    topicCache.set(key, row.id);
+    return row.id;
+  };
   const seededQuestionIds: string[] = [];
   for (const q of PAST_QUESTIONS) {
     const examTypeSlug = String(q.examBody ?? '').toLowerCase();
@@ -395,12 +424,13 @@ async function main() {
     }
     const subjectId = subjectIdBySlug.get(q.subjectSlug);
     if (!subjectId || !examYearId) continue;
+    const topicId = await ensureTopic(subjectId, q.topic ?? '');
     const payload = {
       examTypeId,
       examYearId,
       subjectId,
       questionType: 'OBJECTIVE' as QuestionType,
-      topic: q.topic ?? '',
+      topicId,
       question: q.question,
       options: q.options,
       answerIndex: Number(q.answer) || 0,
@@ -428,12 +458,13 @@ async function main() {
       update: {},
     });
     const isObjective = q.questionType === 'OBJECTIVE';
+    const topicId = await ensureTopic(subjectId, q.topic);
     const payload = {
       examTypeId,
       examYearId: examYear.id,
       subjectId,
       questionType: q.questionType,
-      topic: q.topic,
+      topicId,
       question: q.question,
       options: isObjective ? q.options ?? [] : [],
       answerIndex: isObjective ? Number(q.answerIndex ?? 0) : null,

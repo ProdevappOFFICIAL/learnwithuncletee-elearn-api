@@ -15,12 +15,20 @@ import {
   serializeQuestion,
   serializeSubject,
 } from '../../utils/serializers';
-import { SettingsService } from '../content/content.service';
+import { resolveTopicId, SettingsService } from '../content/content.service';
+import {
+  pagedMeta,
+  parsePaging,
+  slicePaged,
+  wantsPagination,
+  type PagedResult,
+} from '../../utils/pagination';
 
 const questionInclude = {
   subject: true,
   examType: true,
   examYear: true,
+  topic: true,
 } as const;
 
 const examInclude = {
@@ -387,7 +395,6 @@ const normalizeQuestionPayload = (input: any, examType: any, existing?: any) => 
 
   return {
     questionType,
-    topic: String(input?.topic ?? existing?.topic ?? '').trim().slice(0, 120),
     question: questionText,
     options,
     answerIndex,
@@ -430,12 +437,33 @@ export const QuestionsService = {
     if (['EASY', 'MEDIUM', 'HARD'].includes(difficultyRaw)) where.difficulty = difficultyRaw;
     const statusRaw = String(query.status ?? '').toUpperCase();
     if (['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(statusRaw)) where.status = statusRaw;
+    if (query.topicId) where.topicId = String(query.topicId);
+    else if (query.topic) where.topic = { name: { contains: String(query.topic), mode: 'insensitive' } };
     const q = String(query.q ?? '').trim();
     if (q) {
       where.OR = [
         { question: { contains: q, mode: 'insensitive' } },
-        { topic: { contains: q, mode: 'insensitive' } },
+        { explanation: { contains: q, mode: 'insensitive' } },
+        { topic: { name: { contains: q, mode: 'insensitive' } } },
       ];
+    }
+    if (wantsPagination(query)) {
+      const { page, limit, skip } = parsePaging(query);
+
+      const [total, rows] = await Promise.all([
+        prisma.question.count({ where }),
+        prisma.question.findMany({
+          where,
+          include: questionInclude,
+          orderBy: [{ examYear: { year: 'asc' } }, { order: 'asc' }, { createdAt: 'asc' }],
+          skip,
+          take: limit,
+        }),
+      ]);
+      return {
+        rows: rows.map((row) => serializeQuestion(row, { includeAnswer: true })),
+        meta: pagedMeta(total, page, limit),
+      } satisfies PagedResult<any>;
     }
     const rows = await prisma.question.findMany({
       where,
@@ -457,9 +485,11 @@ export const QuestionsService = {
     const examYear = await resolveExamYear(input, examType.id);
     const subject = await resolveSubject(input);
     const payload = normalizeQuestionPayload(input, examType);
+    const topicId = await resolveTopicId(input, subject.id);
     const row = await prisma.question.create({
       data: {
         ...payload,
+        topicId,
         examTypeId: examType.id,
         examYearId: examYear.id,
         subjectId: subject.id,
@@ -485,10 +515,15 @@ export const QuestionsService = {
         ? await resolveSubject(input)
         : existing.subject;
     const payload = normalizeQuestionPayload(input, examType, existing);
+    const topicId =
+      input?.topicId !== undefined || input?.topic !== undefined
+        ? await resolveTopicId(input, subject.id)
+        : existing.topicId;
     const row = await prisma.question.update({
       where: { id },
       data: {
         ...payload,
+        topicId,
         examTypeId: examType.id,
         examYearId: examYear.id,
         subjectId: subject.id,
@@ -503,6 +538,64 @@ export const QuestionsService = {
     if (!existing) throw { status: 404, message: 'Question not found.' };
     await prisma.question.delete({ where: { id } });
     return { deleted: true };
+  },
+
+  async bulk(input: any) {
+    const ids: string[] = Array.from(
+      new Set((Array.isArray(input?.ids) ? input.ids : []).map((id: any) => String(id ?? '')).filter(Boolean)),
+    );
+    if (ids.length === 0) throw { status: 400, message: 'Select at least one question.' };
+    if (ids.length > 200) throw { status: 400, message: 'Select 200 questions or fewer at a time.' };
+    const action = String(input?.action ?? '').trim().toLowerCase();
+    if (action === 'delete') {
+      const succeeded: string[] = [];
+      const failed: Array<{ id: string; message: string }> = [];
+      for (const id of ids) {
+        try {
+          await this.remove(id);
+          succeeded.push(id);
+        } catch (err: any) {
+          failed.push({ id, message: err?.message ?? 'Delete failed.' });
+        }
+      }
+      return { succeeded, failed };
+    }
+    if (action === 'status') {
+      const status = String(input?.status ?? '').trim().toUpperCase();
+      if (!['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(status)) {
+        throw { status: 400, message: 'Status must be DRAFT, PUBLISHED or ARCHIVED.' };
+      }
+      const res = await prisma.question.updateMany({ where: { id: { in: ids } }, data: { status: status as any } });
+      return { succeeded: ids, failed: [], updated: res.count };
+    }
+    if (action === 'difficulty') {
+      const difficulty = enumDifficulty(input?.difficulty);
+      const res = await prisma.question.updateMany({ where: { id: { in: ids } }, data: { difficulty: difficulty as any } });
+      return { succeeded: ids, failed: [], updated: res.count };
+    }
+    if (action === 'topic') {
+      const rawTopic = input?.topicId;
+      const topicId = rawTopic === null || rawTopic === '' ? null : String(rawTopic ?? '');
+      const topic = topicId ? await prisma.topic.findUnique({ where: { id: topicId } }) : null;
+      if (topicId && !topic) throw { status: 400, message: 'Selected topic was not found.' };
+      const failed: Array<{ id: string; message: string }> = [];
+      const succeeded: string[] = [];
+      for (const id of ids) {
+        const question = await prisma.question.findUnique({ where: { id }, select: { id: true, subjectId: true } });
+        if (!question) {
+          failed.push({ id, message: 'Question not found.' });
+          continue;
+        }
+        if (topic && question.subjectId !== topic.subjectId) {
+          failed.push({ id, message: 'Question belongs to a different subject than this topic.' });
+          continue;
+        }
+        await prisma.question.update({ where: { id }, data: { topicId } });
+        succeeded.push(id);
+      }
+      return { succeeded, failed };
+    }
+    throw { status: 400, message: 'Unsupported bulk action.' };
   },
 
   async bankSubjects(query: any = {}) {
@@ -729,9 +822,51 @@ export const PracticeAdminService = {
       date: formatDate(row.submittedAt ?? row.startedAt),
     }));
 
-    return [...practice, ...cbt]
-      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
-      .slice(0, 250);
+    let rows = [...practice, ...cbt].sort(
+      (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime(),
+    );
+    const kindFilter = String(query.kind ?? '').trim().toUpperCase();
+    if (kindFilter === 'CBT') rows = rows.filter((row) => row.kind === 'CBT');
+    else if (kindFilter === 'PRACTICE') rows = rows.filter((row) => row.kind === 'PRACTICE');
+    const q = String(query.q ?? '').trim().toLowerCase();
+    if (q) {
+      rows = rows.filter((row) =>
+        `${row.studentName} ${row.studentEmail} ${row.examTitle} ${row.examBody}`.toLowerCase().includes(q),
+      );
+    }
+    const minPercent = Number(query.minPercent);
+    if (Number.isFinite(minPercent) && query.minPercent !== undefined && query.minPercent !== '') {
+      rows = rows.filter((row) => row.percent >= minPercent);
+    }
+    const maxPercent = Number(query.maxPercent);
+    if (Number.isFinite(maxPercent) && query.maxPercent !== undefined && query.maxPercent !== '') {
+      rows = rows.filter((row) => row.percent <= maxPercent);
+    }
+    if (query.from) {
+      const from = new Date(String(query.from)).getTime();
+      if (Number.isFinite(from)) rows = rows.filter((row) => new Date(row.submittedAt).getTime() >= from);
+    }
+    if (query.to) {
+      const to = new Date(String(query.to)).getTime();
+      if (Number.isFinite(to)) rows = rows.filter((row) => new Date(row.submittedAt).getTime() <= to + 86400_000);
+    }
+    if (wantsPagination(query)) return slicePaged(rows, query, 10);
+    return rows.slice(0, 250);
+  },
+
+  async bulkAttempts(input: any) {
+    const ids: string[] = Array.from(
+      new Set((Array.isArray(input?.ids) ? input.ids : []).map((id: any) => String(id ?? '')).filter(Boolean)),
+    );
+    if (ids.length === 0) throw { status: 400, message: 'Select at least one attempt.' };
+    if (ids.length > 200) throw { status: 400, message: 'Select 200 attempts or fewer at a time.' };
+    const action = String(input?.action ?? '').trim().toLowerCase();
+    if (action !== 'delete') throw { status: 400, message: 'Unsupported bulk action.' };
+    const [practice, cbt] = await Promise.all([
+      prisma.practiceAttempt.deleteMany({ where: { id: { in: ids } } }),
+      prisma.cbtSession.deleteMany({ where: { id: { in: ids } } }),
+    ]);
+    return { succeeded: ids, failed: [], deleted: practice.count + cbt.count };
   },
 };
 

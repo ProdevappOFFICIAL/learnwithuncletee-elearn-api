@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { prisma } from '../../lib/prisma';
 import { requirePermission } from '../../middleware/rbac.middleware';
 import { AccountsService } from './accounts.service';
+import { listEnvelope } from '../../utils/pagination';
 
 const router = Router();
 
@@ -46,7 +47,17 @@ router.get(
   '/accounts/admins',
   requirePermission('accounts.admins'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await AccountsService.list('ADMIN', req.query) });
+    listEnvelope(res, await AccountsService.list('ADMIN', req.query));
+  }),
+);
+router.post(
+  '/accounts/admins/bulk',
+  requirePermission('accounts.admins'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      data: await AccountsService.bulk('ADMIN', req.body ?? {}, { userId: req.elearn!.userId }),
+    });
   }),
 );
 router.post(
@@ -66,7 +77,17 @@ router.get(
   '/accounts/members',
   requirePermission('accounts.members'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await AccountsService.list('MEMBER', req.query) });
+    listEnvelope(res, await AccountsService.list('MEMBER', req.query));
+  }),
+);
+router.post(
+  '/accounts/members/bulk',
+  requirePermission('accounts.members'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      data: await AccountsService.bulk('MEMBER', req.body ?? {}, { userId: req.elearn!.userId }),
+    });
   }),
 );
 router.post(
@@ -86,7 +107,17 @@ router.get(
   '/accounts/students',
   requirePermission('accounts.students'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await AccountsService.list('STUDENT', req.query) });
+    listEnvelope(res, await AccountsService.list('STUDENT', req.query));
+  }),
+);
+router.post(
+  '/accounts/students/bulk',
+  requirePermission('accounts.students'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      data: await AccountsService.bulk('STUDENT', req.body ?? {}, { userId: req.elearn!.userId }),
+    });
   }),
 );
 router.post(

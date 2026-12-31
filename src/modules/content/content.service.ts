@@ -6,9 +6,16 @@ import {
   serializeArticle,
   serializeLesson,
   serializeSubject,
+  serializeTopic,
   serializeUpcomingExam,
   serializeVideo,
 } from '../../utils/serializers';
+import {
+  pagedMeta,
+  parsePaging,
+  wantsPagination,
+  type PagedResult,
+} from '../../utils/pagination';
 
 const subjectInclude = {} as const;
 const lessonInclude = {
@@ -74,6 +81,66 @@ const dataUrlIsSafe = (value: unknown) => {
   throw { status: 400, message: 'Resource links must start with http(s):// or /.' };
 };
 
+const coverUrlIsSafe = (value: unknown): string | null => {
+  if (value === undefined || value === null || value === '') return null;
+  const url = String(value).trim();
+  if (!url) return null;
+  if (/^data:image\/(png|jpe?g|webp|gif);base64,[a-z0-9+/=]+$/i.test(url)) {
+    if (url.length > 2_000_000) throw { status: 400, message: 'Cover image is too large (max ~1.5 MB).' };
+    return url;
+  }
+  if (/^(https?:|\/)/i.test(url)) return url.slice(0, 800);
+  throw { status: 400, message: 'Cover image must be an http(s) URL or an uploaded image.' };
+};
+
+const topicSlugFor = async (subjectId: string, name: string, excludeId?: string | null) => {
+  const base =
+    String(name ?? '')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || `topic-${Date.now().toString(36)}`;
+  const rows = await prisma.topic.findMany({
+    where: { subjectId, slug: { startsWith: base } },
+    select: { id: true, slug: true },
+  });
+  const taken = new Set(rows.filter((row) => row.id !== excludeId).map((row) => row.slug));
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base}-${n}`)) n += 1;
+  return `${base}-${n}`;
+};
+
+export const resolveTopicId = async (
+  input: any,
+  subjectId: string,
+  existingTopicId?: string | null,
+): Promise<string | null> => {
+  if (input?.topicId !== undefined) {
+    const raw = input.topicId;
+    if (raw === null || raw === '') return null;
+    const topic = await prisma.topic.findUnique({ where: { id: String(raw) } });
+    if (!topic || topic.subjectId !== subjectId) {
+      throw { status: 400, message: 'Selected topic does not belong to this subject.' };
+    }
+    return topic.id;
+  }
+  if (input?.topic !== undefined && typeof input.topic === 'string') {
+    const name = input.topic.trim().slice(0, 120);
+    if (!name) return null;
+    const existing = await prisma.topic.findFirst({
+      where: { subjectId, name: { equals: name, mode: 'insensitive' } },
+    });
+    if (existing) return existing.id;
+    const created = await prisma.topic.create({
+      data: { subjectId, name, slug: await topicSlugFor(subjectId, name) },
+    });
+    return created.id;
+  }
+  return existingTopicId ?? null;
+};
+
 // ─── Subjects ──────────────────────────────────────────────────────────────────
 
 export const SubjectsService = {
@@ -84,6 +151,20 @@ export const SubjectsService = {
     }
     const q = String(query.q ?? '').trim();
     if (q) where.OR = [{ name: { contains: q, mode: 'insensitive' } }, { slug: { contains: q, mode: 'insensitive' } }];
+    if (wantsPagination(query)) {
+      const { page, limit, skip } = parsePaging(query);
+      const [total, rows] = await Promise.all([
+        prisma.subject.count({ where }),
+        prisma.subject.findMany({
+          where,
+          include: subjectInclude,
+          orderBy: [{ order: 'asc' }, { name: 'asc' }],
+          skip,
+          take: limit,
+        }),
+      ]);
+      return { rows: rows.map(serializeSubject), meta: pagedMeta(total, page, limit) } satisfies PagedResult<any>;
+    }
     const rows = await prisma.subject.findMany({
       where,
       include: subjectInclude,
@@ -153,6 +234,112 @@ export const SubjectsService = {
   },
 };
 
+// ─── Topics ────────────────────────────────────────────────────────────────────
+
+export const TopicsService = {
+  async list(query: any = {}) {
+    const where: any = {};
+    if (query.subjectId) where.subjectId = String(query.subjectId);
+    else if (query.subject) where.subject = { slug: String(query.subject) };
+    if (query.status && ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(query.status).toUpperCase())) {
+      where.status = String(query.status).toUpperCase();
+    }
+    const q = String(query.q ?? '').trim();
+    if (q) where.OR = [{ name: { contains: q, mode: 'insensitive' } }, { slug: { contains: q, mode: 'insensitive' } }];
+    const include = { subject: true, _count: { select: { questions: true } } } as const;
+    if (wantsPagination(query)) {
+      const { page, limit, skip } = parsePaging(query);
+      const [total, rows] = await Promise.all([
+        prisma.topic.count({ where }),
+        prisma.topic.findMany({
+          where,
+          include,
+          orderBy: [{ subject: { name: 'asc' } }, { order: 'asc' }, { name: 'asc' }],
+          skip,
+          take: limit,
+        }),
+      ]);
+      return { rows: rows.map(serializeTopic), meta: pagedMeta(total, page, limit) } satisfies PagedResult<any>;
+    }
+    const rows = await prisma.topic.findMany({
+      where,
+      include,
+      orderBy: [{ subject: { name: 'asc' } }, { order: 'asc' }, { name: 'asc' }],
+    });
+    return rows.map(serializeTopic);
+  },
+
+  async create(input: any) {
+    const name = String(input?.name ?? '').trim();
+    if (!name) throw { status: 400, message: 'Topic name is required.' };
+    const subject = await resolveSubject(input);
+    const slug = await topicSlugFor(subject.id, input?.slug || name);
+    const row = await prisma.topic.create({
+      data: {
+        subjectId: subject.id,
+        name,
+        slug,
+        description: String(input?.description ?? '').trim().slice(0, 600),
+        order: toInt(input?.order, 0, 0, 999),
+        status: parseStatus(input?.status, 'PUBLISHED'),
+      },
+      include: { subject: true, _count: { select: { questions: true } } },
+    });
+    return serializeTopic(row);
+  },
+
+  async update(id: string, input: any) {
+    const existing = await prisma.topic.findUnique({ where: { id } });
+    if (!existing) throw { status: 404, message: 'Topic not found.' };
+    const data: any = {};
+    if (input?.name !== undefined) {
+      const name = String(input.name).trim();
+      if (!name) throw { status: 400, message: 'Topic name is required.' };
+      data.name = name;
+    }
+    if (input?.subjectId !== undefined || input?.subjectSlug !== undefined) {
+      data.subjectId = (await resolveSubject(input)).id;
+    }
+    if (input?.slug !== undefined && String(input.slug).trim()) {
+      const subjectId = data.subjectId ?? existing.subjectId;
+      const slug = String(input.slug).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      if (slug && slug !== existing.slug) data.slug = await topicSlugFor(subjectId, slug, id);
+    } else if (data.name && data.name !== existing.name) {
+      data.slug = await topicSlugFor(data.subjectId ?? existing.subjectId, data.name, id);
+    }
+    if (input?.description !== undefined) data.description = String(input.description ?? '').trim().slice(0, 600);
+    if (input?.order !== undefined) data.order = toInt(input.order, existing.order, 0, 999);
+    if (input?.status !== undefined) data.status = parseStatus(input.status, existing.status as any);
+    if (
+      data.subjectId &&
+      data.subjectId !== existing.subjectId &&
+      input?.slug === undefined &&
+      data.slug === undefined
+    ) {
+      data.slug = await topicSlugFor(data.subjectId, data.name ?? existing.name, id);
+    }
+    const row = await prisma.topic.update({
+      where: { id },
+      data,
+      include: { subject: true, _count: { select: { questions: true } } },
+    });
+    return serializeTopic(row);
+  },
+
+  async remove(id: string) {
+    const existing = await prisma.topic.findUnique({
+      where: { id },
+      include: { _count: { select: { questions: true } } },
+    });
+    if (!existing) throw { status: 404, message: 'Topic not found.' };
+    if (existing._count.questions > 0) {
+      throw { status: 409, message: 'This topic still has questions. Move them to another topic first.' };
+    }
+    await prisma.topic.delete({ where: { id } });
+    return { deleted: true };
+  },
+};
+
 // ─── Lessons ───────────────────────────────────────────────────────────────────
 
 export const LessonsService = {
@@ -162,8 +349,21 @@ export const LessonsService = {
     if (query.status && ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(query.status).toUpperCase())) {
       where.status = String(query.status).toUpperCase();
     }
+    if (query.subjectId) where.subjectId = String(query.subjectId);
+    if (query.subjectSlug) where.subject = { slug: String(query.subjectSlug) };
     const q = String(query.q ?? '').trim();
     if (q) where.OR = [{ title: { contains: q, mode: 'insensitive' } }, { summary: { contains: q, mode: 'insensitive' } }];
+    if (wantsPagination(query)) {
+      const { page, limit, skip } = parsePaging(query);
+      const [total, rows] = await Promise.all([
+        prisma.lesson.count({ where }),
+        prisma.lesson.findMany({ where, include: lessonInclude, orderBy: { updatedAt: 'desc' }, skip, take: limit }),
+      ]);
+      return {
+        rows: rows.map((row) => serializeLesson(row, { includeContent: false })),
+        meta: pagedMeta(total, page, limit),
+      } satisfies PagedResult<any>;
+    }
     const rows = await prisma.lesson.findMany({
       where,
       include: lessonInclude,
@@ -275,8 +475,24 @@ export const VideosService = {
     if (query.status && ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(query.status).toUpperCase())) {
       where.status = String(query.status).toUpperCase();
     }
+    if (query.subjectId) where.subjectId = String(query.subjectId);
+    if (query.subjectSlug) where.subject = { slug: String(query.subjectSlug) };
     const q = String(query.q ?? '').trim();
     if (q) where.title = { contains: q, mode: 'insensitive' };
+    if (wantsPagination(query)) {
+      const { page, limit, skip } = parsePaging(query);
+      const [total, rows] = await Promise.all([
+        prisma.videoLesson.count({ where }),
+        prisma.videoLesson.findMany({
+          where,
+          include: videoInclude,
+          orderBy: [{ order: 'asc' }, { updatedAt: 'desc' }],
+          skip,
+          take: limit,
+        }),
+      ]);
+      return { rows: rows.map(serializeVideo), meta: pagedMeta(total, page, limit) } satisfies PagedResult<any>;
+    }
     const rows = await prisma.videoLesson.findMany({
       where,
       include: videoInclude,
@@ -385,8 +601,23 @@ export const NewsService = {
     if (query.status && ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(query.status).toUpperCase())) {
       where.status = String(query.status).toUpperCase();
     }
+    if (query.category) where.category = String(query.category);
     const q = String(query.q ?? '').trim();
-    if (q) where.title = { contains: q, mode: 'insensitive' };
+    if (q) {
+      where.OR = [
+        { title: { contains: q, mode: 'insensitive' } },
+        { excerpt: { contains: q, mode: 'insensitive' } },
+        { category: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+    if (wantsPagination(query)) {
+      const { page, limit, skip } = parsePaging(query);
+      const [total, rows] = await Promise.all([
+        prisma.article.count({ where }),
+        prisma.article.findMany({ where, orderBy: { updatedAt: 'desc' }, skip, take: limit }),
+      ]);
+      return { rows: rows.map(serializeArticle), meta: pagedMeta(total, page, limit) } satisfies PagedResult<any>;
+    }
     const rows = await prisma.article.findMany({ where, orderBy: { updatedAt: 'desc' } });
     return rows.map(serializeArticle);
   },
@@ -408,6 +639,7 @@ export const NewsService = {
         slug,
         excerpt: String(input?.excerpt ?? '').trim(),
         body: joinParagraphs(input?.body),
+        coverUrl: coverUrlIsSafe(input?.coverUrl),
         category: String(input?.category ?? 'Study Skills').trim() || 'Study Skills',
         icon: sanitizeIcon(input?.icon, 'newspaper'),
         gradient: String(input?.gradient ?? 'from-emerald-600 to-teal-800').slice(0, 120),
@@ -434,6 +666,7 @@ export const NewsService = {
     }
     if (input?.excerpt !== undefined) data.excerpt = String(input.excerpt).trim();
     if (input?.body !== undefined) data.body = joinParagraphs(input.body);
+    if (input?.coverUrl !== undefined) data.coverUrl = coverUrlIsSafe(input.coverUrl);
     if (input?.category !== undefined) data.category = String(input.category).trim() || 'Study Skills';
     if (input?.icon !== undefined) data.icon = sanitizeIcon(input.icon, existing.icon ?? 'newspaper');
     if (input?.gradient !== undefined) data.gradient = String(input.gradient).slice(0, 120);
@@ -451,6 +684,60 @@ export const NewsService = {
     if (!existing) throw { status: 404, message: 'Article not found.' };
     await prisma.article.delete({ where: { id } });
     return { deleted: true };
+  },
+};
+
+// ─── Bulk actions for admin content lists ──────────────────────────────────────
+
+export const ContentBulkService = {
+  async run(kind: 'subjects' | 'lessons' | 'videos' | 'news' | 'topics', input: any) {
+    const ids: string[] = Array.from(
+      new Set((Array.isArray(input?.ids) ? input.ids : []).map((id: any) => String(id ?? '')).filter(Boolean)),
+    );
+    if (ids.length === 0) throw { status: 400, message: 'Select at least one item.' };
+    if (ids.length > 200) throw { status: 400, message: 'Select 200 items or fewer at a time.' };
+    const action = String(input?.action ?? '').trim().toLowerCase();
+    const delegates: Record<string, any> = {
+      subjects: prisma.subject,
+      lessons: prisma.lesson,
+      videos: prisma.videoLesson,
+      news: prisma.article,
+      topics: prisma.topic,
+    };
+    const delegate: any = delegates[kind];
+    const services: Record<string, any> = {
+      subjects: SubjectsService,
+      lessons: LessonsService,
+      videos: VideosService,
+      news: NewsService,
+      topics: TopicsService,
+    };
+    if (action === 'delete') {
+      const succeeded: string[] = [];
+      const failed: Array<{ id: string; message: string }> = [];
+      for (const id of ids) {
+        try {
+          await services[kind].remove(id);
+          succeeded.push(id);
+        } catch (err: any) {
+          failed.push({ id, message: err?.message ?? 'Delete failed.' });
+        }
+      }
+      return { succeeded, failed };
+    }
+    if (action === 'status') {
+      const status = String(input?.status ?? '').trim().toUpperCase();
+      if (!['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(status)) {
+        throw { status: 400, message: 'Status must be DRAFT, PUBLISHED or ARCHIVED.' };
+      }
+      const data: any = { status };
+      if (kind === 'news' && status === 'PUBLISHED') {
+        await delegate.updateMany({ where: { id: { in: ids }, publishedAt: null }, data: { publishedAt: new Date() } });
+      }
+      const res = await delegate.updateMany({ where: { id: { in: ids } }, data });
+      return { succeeded: ids, failed: [], updated: res.count };
+    }
+    throw { status: 400, message: 'Unsupported bulk action. Use delete or status.' };
   },
 };
 

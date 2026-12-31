@@ -2,6 +2,7 @@ import { prisma } from '../../lib/prisma';
 import { uniqueSlug } from '../../utils/slug';
 import { leaderboardTone, serializeAnswer, serializeThread } from '../../utils/serializers';
 import { SettingsService } from '../content/content.service';
+import { slicePaged, wantsPagination } from '../../utils/pagination';
 
 const qaInclude = {
   subject: true,
@@ -90,13 +91,32 @@ export const computeLeaderboard = async () => {
   }));
 };
 
+const filterLeaderboardRows = (input: any[], query: any = {}) => {
+  let rows = [...input];
+  const q = String(query.q ?? '').trim().toLowerCase();
+  if (q) rows = rows.filter((entry: any) => String(entry.name ?? '').toLowerCase().includes(q));
+  const minCbt = Number(query.minCbt);
+  if (Number.isFinite(minCbt) && query.minCbt !== undefined && query.minCbt !== '') {
+    rows = rows.filter((entry: any) => entry.cbtCount >= minCbt);
+  }
+  const sort = String(query.sort ?? 'xp').trim().toLowerCase();
+  const dir = String(query.order ?? 'desc').toLowerCase() === 'asc' ? 1 : -1;
+  const key = sort === 'accuracy' ? 'accuracy' : sort === 'streak' ? 'streak' : sort === 'cbt' || sort === 'cbtcount' ? 'cbtCount' : 'xp';
+  rows.sort((a: any, b: any) => ((Number(a[key]) || 0) - (Number(b[key]) || 0)) * dir || a.name.localeCompare(b.name));
+  return rows;
+};
+
 export const LeaderboardService = {
-  async list(_query: any = {}) {
-    const rows = await computeLeaderboard();
-    return rows.map(({ userId: _userId, ...entry }) => entry);
+  async list(query: any = {}) {
+    const rows = filterLeaderboardRows(
+      (await computeLeaderboard()).map(({ userId: _userId, ...entry }) => entry),
+      query,
+    );
+    return wantsPagination(query) ? slicePaged(rows, query, 10) : rows;
   },
-  async listWithIds(_query: any = {}) {
-    return computeLeaderboard();
+  async listWithIds(query: any = {}) {
+    const rows = filterLeaderboardRows(await computeLeaderboard(), query);
+    return wantsPagination(query) ? slicePaged(rows, query, 10) : rows;
   },
 };
 
