@@ -1,17 +1,26 @@
+import { randomBytes } from 'node:crypto';
 import { prisma } from '../../lib/prisma';
+import { uniqueSlug } from '../../utils/slug';
 import {
+  displayQuestionType,
   enumBody,
   enumDifficulty,
+  enumQuestionType,
   formatDate,
   serializeAttemptResult,
+  serializeCbtQuestion,
   serializeExam,
+  serializeExamType,
+  serializeExamYear,
   serializeQuestion,
+  serializeSubject,
 } from '../../utils/serializers';
 import { SettingsService } from '../content/content.service';
 
 const questionInclude = {
   subject: true,
-  classLevels: { include: { classLevel: true } },
+  examType: true,
+  examYear: true,
 } as const;
 
 const examInclude = {
@@ -21,11 +30,13 @@ const examInclude = {
   },
 } as const;
 
-const parseKind = (value: unknown, fallback: 'PRACTICE' | 'PAST' = 'PRACTICE'): 'PRACTICE' | 'PAST' => {
-  const raw = String(value ?? '').trim().toUpperCase();
-  if (raw === 'PRACTICE' || raw === 'PAST') return raw;
-  return fallback;
-};
+const examTypeInclude = {
+  years: {
+    orderBy: { year: 'asc' as const },
+    include: { _count: { select: { questions: true } } },
+  },
+  _count: { select: { questions: true } },
+} as const;
 
 type ContentStatusValue = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
 
@@ -35,41 +46,312 @@ const parseStatus = (value: unknown, fallback: ContentStatusValue = 'PUBLISHED')
   return fallback;
 };
 
-const resolveSubjectId = async (input: any, fallbackId?: string) => {
+const toInt = (value: unknown, fallback: number, min = 0, max = 100000) => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+};
+
+export interface SimulatorConfig {
+  subjectCount?: number;
+  mandatorySubjectSlugs?: string[];
+  questionsPerSubject?: number;
+  durationMins?: number;
+  instructions?: string;
+}
+
+const sanitizeSimulatorConfig = (value: unknown): SimulatorConfig | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    if (typeof value === 'string' && value.trim()) {
+      try {
+        return sanitizeSimulatorConfig(JSON.parse(value));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const out: SimulatorConfig = {};
+  if (raw.subjectCount !== undefined && raw.subjectCount !== null && raw.subjectCount !== '') {
+    out.subjectCount = toInt(raw.subjectCount, 4, 1, 20);
+  }
+  if (Array.isArray(raw.mandatorySubjectSlugs)) {
+    out.mandatorySubjectSlugs = raw.mandatorySubjectSlugs
+      .map((item) => String(item ?? '').trim().toLowerCase())
+      .filter(Boolean)
+      .slice(0, 10);
+  }
+  if (raw.questionsPerSubject !== undefined && raw.questionsPerSubject !== null && raw.questionsPerSubject !== '') {
+    out.questionsPerSubject = toInt(raw.questionsPerSubject, 40, 1, 200);
+  }
+  if (raw.durationMins !== undefined && raw.durationMins !== null && raw.durationMins !== '') {
+    out.durationMins = toInt(raw.durationMins, 120, 5, 600);
+  }
+  if (raw.instructions !== undefined) {
+    out.instructions = String(raw.instructions ?? '').trim().slice(0, 6000);
+  }
+  return Object.keys(out).length ? out : null;
+};
+
+const sanitizeIcon = (value: unknown, fallback: string) => {
+  const raw = String(value ?? '').trim().toLowerCase();
+  return /^[a-z0-9-]{2,40}$/.test(raw) ? raw : fallback;
+};
+
+const sanitizeOptionalUrl = (value: unknown): string | null => {
+  if (value === undefined || value === null || value === '') return null;
+  const url = String(value).trim();
+  if (!url) return null;
+  if (/^data:image\/(png|jpe?g|webp|gif);base64,[a-z0-9+/=]+$/i.test(url)) {
+    if (url.length > 2_000_000) throw { status: 400, message: 'Diagram image is too large (max ~1.5 MB).' };
+    return url;
+  }
+  if (/^(https?:|\/)/i.test(url)) return url.slice(0, 800);
+  throw { status: 400, message: 'Image URL must start with http(s)://, / or be an uploaded image.' };
+};
+
+const resolveSubject = async (input: any) => {
   if (input?.subjectId) {
     const subject = await prisma.subject.findUnique({ where: { id: String(input.subjectId) } });
     if (!subject) throw { status: 400, message: 'Selected subject was not found.' };
-    return subject.id;
+    return subject;
   }
   if (input?.subjectSlug) {
     const subject = await prisma.subject.findUnique({ where: { slug: String(input.subjectSlug) } });
     if (!subject) throw { status: 400, message: 'Selected subject was not found.' };
-    return subject.id;
+    return subject;
   }
-  if (fallbackId) return fallbackId;
   throw { status: 400, message: 'Please choose a subject.' };
 };
 
-const resolveClassIds = async (input: unknown): Promise<string[]> => {
-  const slugs = Array.isArray(input)
-    ? input.map((v) => String(v ?? '').trim()).filter(Boolean)
-    : [];
-  if (slugs.length === 0) return [];
-  const rows = await prisma.classLevel.findMany({
-    where: { slug: { in: slugs } },
-    select: { id: true },
+const resolveExamType = async (value: unknown) => {
+  const raw = String(value ?? '').trim();
+  if (!raw) throw { status: 400, message: 'Choose an exam type.' };
+  const examType = await prisma.examType.findFirst({
+    where: { OR: [{ id: raw }, { slug: raw.toLowerCase() }] },
   });
-  if (rows.length !== new Set(slugs).size) {
-    throw { status: 400, message: 'One or more selected classes were not found.' };
-  }
-  return rows.map((row) => row.id);
+  if (!examType) throw { status: 400, message: 'Selected exam type was not found.' };
+  return examType;
 };
+
+const resolveExamYear = async (input: any, examTypeId: string, existing?: any) => {
+  const yearId = input?.examYearId ?? input?.yearId;
+  if (yearId) {
+    const row = await prisma.examYear.findUnique({ where: { id: String(yearId) } });
+    if (!row || row.examTypeId !== examTypeId) {
+      throw { status: 400, message: 'Selected exam year does not belong to this exam type.' };
+    }
+    return row;
+  }
+  if (input?.year !== undefined && input?.year !== null && input?.year !== '') {
+    const year = Number(input.year);
+    const row = await prisma.examYear.findUnique({
+      where: { examTypeId_year: { examTypeId, year } },
+    });
+    if (!row) throw { status: 400, message: 'Selected exam year was not found.' };
+    return row;
+  }
+  if (existing?.examYearId) {
+    const row = await prisma.examYear.findUnique({ where: { id: existing.examYearId } });
+    if (row) return row;
+  }
+  throw { status: 400, message: 'Choose an exam year.' };
+};
+
+// ─── Exam Types & Years ────────────────────────────────────────────────────────
+
+export const ExamTypesService = {
+  async list(query: any = {}) {
+    const where: any = {};
+    if (query.active !== undefined && query.active !== '') {
+      where.isActive = String(query.active) === 'true' || query.active === true;
+    }
+    const rows = await prisma.examType.findMany({
+      where,
+      include: examTypeInclude,
+      orderBy: [{ order: 'asc' }, { name: 'asc' }],
+    });
+    return rows.map(serializeExamType);
+  },
+
+  async get(id: string) {
+    const row = await prisma.examType.findUnique({ where: { id }, include: examTypeInclude });
+    if (!row) throw { status: 404, message: 'Exam type not found.' };
+    return serializeExamType(row);
+  },
+
+  async create(input: any) {
+    const name = String(input?.name ?? '').trim();
+    if (!name) throw { status: 400, message: 'Exam type name is required.' };
+    const slug = await uniqueSlug('examType', input?.slug || name);
+    const row = await prisma.examType.create({
+      data: {
+        name,
+        slug,
+        description: String(input?.description ?? '').trim().slice(0, 600),
+        icon: sanitizeIcon(input?.icon, 'graduation-cap'),
+        order: toInt(input?.order, 0, 0, 999),
+        isActive: input?.isActive === undefined ? true : Boolean(input.isActive),
+        showOnHome: input?.showOnHome === undefined ? true : Boolean(input.showOnHome),
+        simulatorConfig: (sanitizeSimulatorConfig(input?.simulatorConfig) ?? undefined) as any,
+      },
+      include: examTypeInclude,
+    });
+    return serializeExamType(row);
+  },
+
+  async update(id: string, input: any) {
+    const existing = await prisma.examType.findUnique({ where: { id } });
+    if (!existing) throw { status: 404, message: 'Exam type not found.' };
+    const data: any = {};
+    if (input?.name !== undefined) {
+      const name = String(input.name).trim();
+      if (!name) throw { status: 400, message: 'Exam type name is required.' };
+      data.name = name;
+    }
+    if (input?.slug !== undefined && String(input.slug).trim() && String(input.slug).trim() !== existing.slug) {
+      data.slug = await uniqueSlug('examType', input.slug, id);
+    }
+    if (input?.description !== undefined) data.description = String(input.description ?? '').trim().slice(0, 600);
+    if (input?.icon !== undefined) data.icon = sanitizeIcon(input.icon, existing.icon ?? 'graduation-cap');
+    if (input?.order !== undefined) data.order = toInt(input.order, existing.order, 0, 999);
+    if (input?.isActive !== undefined) data.isActive = Boolean(input.isActive);
+    if (input?.showOnHome !== undefined) data.showOnHome = Boolean(input.showOnHome);
+    if (input?.simulatorConfig !== undefined) {
+      data.simulatorConfig = (sanitizeSimulatorConfig(input.simulatorConfig) ?? null) as any;
+    }
+    const row = await prisma.examType.update({ where: { id }, data, include: examTypeInclude });
+    return serializeExamType(row);
+  },
+
+  async remove(id: string) {
+    const existing = await prisma.examType.findUnique({
+      where: { id },
+      include: { _count: { select: { questions: true, cbtSessions: true } } },
+    });
+    if (!existing) throw { status: 404, message: 'Exam type not found.' };
+    if (existing._count.questions > 0) {
+      throw { status: 409, message: 'This exam type still has questions. Delete or move them first.' };
+    }
+    if (existing._count.cbtSessions > 0) {
+      throw { status: 409, message: 'This exam type has CBT attempt history and cannot be deleted.' };
+    }
+    await prisma.examType.delete({ where: { id } });
+    return { deleted: true };
+  },
+};
+
+export const ExamYearsService = {
+  async list(examTypeId: string) {
+    const examType = await prisma.examType.findUnique({ where: { id: examTypeId } });
+    if (!examType) throw { status: 404, message: 'Exam type not found.' };
+    const rows = await prisma.examYear.findMany({
+      where: { examTypeId },
+      include: { _count: { select: { questions: true } } },
+      orderBy: { year: 'asc' },
+    });
+    return rows.map(serializeExamYear);
+  },
+
+  async add(examTypeId: string, input: any) {
+    const examType = await prisma.examType.findUnique({ where: { id: examTypeId } });
+    if (!examType) throw { status: 404, message: 'Exam type not found.' };
+    const rawValues: unknown[] = Array.isArray(input?.years)
+      ? input.years
+      : Array.isArray(input)
+        ? input
+        : [input?.year ?? input?.value];
+    const years = rawValues.map((raw) => {
+      const text = String(raw ?? '').trim();
+      if (!/^\d{4}$/.test(text)) {
+        throw { status: 400, message: 'Exam years must be 4-digit numbers like 1978 or 2026.' };
+      }
+      const year = Number(text);
+      if (year < 1900 || year > 2100) {
+        throw { status: 400, message: 'Exam year must be between 1900 and 2100.' };
+      }
+      return year;
+    });
+    const unique = Array.from(new Set(years));
+    if (unique.length === 0) throw { status: 400, message: 'Enter at least one exam year.' };
+
+    const existing = await prisma.examYear.findMany({
+      where: { examTypeId, year: { in: unique } },
+      select: { year: true },
+    });
+    const existingSet = new Set(existing.map((row) => row.year));
+    const toCreate = unique.filter((year) => !existingSet.has(year));
+    if (toCreate.length) {
+      await prisma.examYear.createMany({
+        data: toCreate.map((year) => ({ examTypeId, year })),
+        skipDuplicates: true,
+      });
+    }
+    const rows = await prisma.examYear.findMany({
+      where: { examTypeId, year: { in: unique } },
+      include: { _count: { select: { questions: true } } },
+      orderBy: { year: 'asc' },
+    });
+    return rows.map(serializeExamYear);
+  },
+
+  async remove(id: string) {
+    const existing = await prisma.examYear.findUnique({
+      where: { id },
+      include: { _count: { select: { questions: true } } },
+    });
+    if (!existing) throw { status: 404, message: 'Exam year not found.' };
+    if (existing._count.questions > 0) {
+      throw { status: 409, message: 'This exam year still has questions. Delete or move them first.' };
+    }
+    await prisma.examYear.delete({ where: { id } });
+    return { deleted: true };
+  },
+};
+
+/** Current year in Africa/Lagos (WAT). */
+export const lagosYear = (date: Date = new Date()): number => {
+  try {
+    return Number(
+      new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Lagos', year: 'numeric' }).format(date),
+    );
+  } catch {
+    return date.getFullYear();
+  }
+};
+
+export const CronService = {
+  /** Idempotently add the current year to every active exam type. */
+  async ensureCurrentExamYear(date: Date = new Date()) {
+    const year = lagosYear(date);
+    const examTypes = await prisma.examType.findMany({
+      where: { isActive: true },
+      select: { id: true, slug: true, name: true },
+    });
+    const existing = await prisma.examYear.findMany({
+      where: { year, examTypeId: { in: examTypes.map((item) => item.id) } },
+      select: { examTypeId: true },
+    });
+    const existingSet = new Set(existing.map((row) => row.examTypeId));
+    const toCreate = examTypes.filter((type) => !existingSet.has(type.id));
+    if (toCreate.length) {
+      await prisma.examYear.createMany({
+        data: toCreate.map((type) => ({ examTypeId: type.id, year })),
+        skipDuplicates: true,
+      });
+    }
+    return { year, added: toCreate.map((type) => ({ examTypeId: type.id, slug: type.slug, name: type.name })) };
+  },
+};
+
+// ─── Question Bank ─────────────────────────────────────────────────────────────
 
 const normalizeOptions = (options: unknown): string[] => {
   if (!Array.isArray(options)) throw { status: 400, message: 'Question options must be a list.' };
   const cleaned = options.map((option) => String(option ?? '').trim());
   if (cleaned.length < 2 || cleaned.length > 6) {
-    throw { status: 400, message: 'A question needs between 2 and 6 options.' };
+    throw { status: 400, message: 'An objective question needs between 2 and 6 options.' };
   }
   if (cleaned.some((option) => !option)) {
     throw { status: 400, message: 'Options cannot be empty.' };
@@ -77,68 +359,77 @@ const normalizeOptions = (options: unknown): string[] => {
   return cleaned;
 };
 
-const normalizeQuestionPayload = (input: any, existing?: any) => {
-  const kind = parseKind(input?.kind ?? existing?.kind, existing?.kind ?? 'PRACTICE');
+const normalizeQuestionPayload = (input: any, examType: any, existing?: any) => {
   const questionText = String(input?.question ?? existing?.question ?? '').trim();
   if (questionText.length < 2) throw { status: 400, message: 'Question text is required.' };
-  const options = normalizeOptions(input?.options ?? (Array.isArray(existing?.options) ? existing.options : []));
-  const answerIndex = Math.round(Number(input?.answerIndex ?? existing?.answerIndex));
-  if (!Number.isInteger(answerIndex) || answerIndex < 0 || answerIndex >= options.length) {
-    throw { status: 400, message: 'Choose the correct answer option.' };
+
+  const questionType = enumQuestionType(input?.questionType ?? existing?.questionType);
+  if (questionType !== 'OBJECTIVE' && examType.slug !== 'waec') {
+    throw { status: 400, message: 'Theory and Practical questions are only available for WAEC.' };
   }
-  let examBody: any = input?.examBody !== undefined ? (input.examBody ? enumBody(input.examBody) : null) : existing?.examBody ?? null;
-  let examYear: number | null =
-    input?.examYear !== undefined
-      ? input.examYear === null || input.examYear === ''
-        ? null
-        : Number(input.examYear)
-      : existing?.examYear ?? null;
-  if (examYear !== null) {
-    if (!Number.isInteger(examYear) || examYear < 1990 || examYear > 2100) {
-      throw { status: 400, message: 'Exam year must be between 1990 and 2100.' };
+
+  let options: string[] = [];
+  let answerIndex: number | null = null;
+  let modelAnswer = String(input?.modelAnswer ?? existing?.modelAnswer ?? '').trim();
+
+  if (questionType === 'OBJECTIVE') {
+    options = normalizeOptions(input?.options ?? (Array.isArray(existing?.options) ? existing.options : []));
+    const rawIndex = Math.round(Number(input?.answerIndex ?? input?.answer ?? existing?.answerIndex));
+    if (!Number.isInteger(rawIndex) || rawIndex < 0 || rawIndex >= options.length) {
+      throw { status: 400, message: 'Choose the correct answer option.' };
     }
+    answerIndex = rawIndex;
+    modelAnswer = '';
+  } else {
+    options = [];
+    answerIndex = null;
   }
-  if (kind === 'PAST') {
-    if (!examBody || examBody === 'SCHOOL') {
-      throw { status: 400, message: 'Past questions need an exam body: JAMB, WAEC, NECO or BECE.' };
-    }
-    if (!examYear) throw { status: 400, message: 'Past questions need an exam year.' };
-  }
-  if (examBody && !examYear) {
-    throw { status: 400, message: 'Add the exam year for an exam-body question.' };
-  }
-  if (!examBody) examYear = null;
+
   return {
-    kind,
+    questionType,
     topic: String(input?.topic ?? existing?.topic ?? '').trim().slice(0, 120),
     question: questionText,
     options,
     answerIndex,
+    modelAnswer,
     explanation: String(input?.explanation ?? existing?.explanation ?? '').trim(),
-    difficulty: input?.difficulty !== undefined ? enumDifficulty(input.difficulty) : existing?.difficulty ?? 'MEDIUM',
-    examBody,
-    examYear,
+    diagramUrl:
+      input?.diagramUrl !== undefined
+        ? sanitizeOptionalUrl(input.diagramUrl)
+        : existing?.diagramUrl ?? null,
+    difficulty:
+      input?.difficulty !== undefined
+        ? enumDifficulty(input.difficulty)
+        : existing?.difficulty ?? 'MEDIUM',
     status: parseStatus(input?.status, existing?.status ?? 'PUBLISHED'),
+    order: input?.order !== undefined ? toInt(input.order, existing?.order ?? 0, 0, 9999) : existing?.order ?? 0,
   };
 };
-
-const examBodyValues = ['JAMB', 'WAEC', 'NECO', 'BECE', 'SCHOOL'] as const;
 
 export const QuestionsService = {
   async list(query: any = {}) {
     const where: any = {};
-    if (query.kind) {
-      const raw = String(query.kind).toUpperCase();
-      if (raw === 'PRACTICE' || raw === 'PAST') where.kind = raw;
+    const examTypeValue = query.examTypeId ?? query.examType ?? query.examTypeSlug;
+    if (examTypeValue) {
+      const examType = await resolveExamType(examTypeValue);
+      where.examTypeId = examType.id;
     }
-    if (query.subject) where.subject = { slug: String(query.subject) };
-    if (query.classSlug) where.classLevels = { some: { classLevel: { slug: String(query.classSlug) } } };
-    if (query.examBody) where.examBody = enumBody(query.examBody);
-    if (query.year) where.examYear = Number(query.year) || undefined;
-    if (query.status) {
-      const raw = String(query.status).toUpperCase();
-      if (['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(raw)) where.status = raw;
+    const yearValue = query.examYearId ?? query.yearId;
+    if (yearValue) where.examYearId = String(yearValue);
+    else if (query.year) {
+      const yearNumber = Number(query.year);
+      if (Number.isInteger(yearNumber)) where.examYear = { year: yearNumber };
     }
+    const subjectValue = query.subjectId ?? query.subject ?? query.subjectSlug;
+    if (subjectValue) {
+      where.subject = { OR: [{ id: String(subjectValue) }, { slug: String(subjectValue) }] };
+    }
+    const typeRaw = String(query.questionType ?? '').toUpperCase();
+    if (['OBJECTIVE', 'THEORY', 'PRACTICAL'].includes(typeRaw)) where.questionType = typeRaw;
+    const difficultyRaw = String(query.difficulty ?? '').toUpperCase();
+    if (['EASY', 'MEDIUM', 'HARD'].includes(difficultyRaw)) where.difficulty = difficultyRaw;
+    const statusRaw = String(query.status ?? '').toUpperCase();
+    if (['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(statusRaw)) where.status = statusRaw;
     const q = String(query.q ?? '').trim();
     if (q) {
       where.OR = [
@@ -149,7 +440,7 @@ export const QuestionsService = {
     const rows = await prisma.question.findMany({
       where,
       include: questionInclude,
-      orderBy: [{ updatedAt: 'desc' }],
+      orderBy: [{ examYear: { year: 'asc' } }, { order: 'asc' }, { createdAt: 'asc' }],
       take: 500,
     });
     return rows.map((row) => serializeQuestion(row, { includeAnswer: true }));
@@ -162,14 +453,16 @@ export const QuestionsService = {
   },
 
   async create(input: any) {
-    const subjectId = await resolveSubjectId(input);
-    const classIds = await resolveClassIds(input?.classSlugs);
-    const payload = normalizeQuestionPayload(input);
+    const examType = await resolveExamType(input?.examTypeId ?? input?.examType ?? input?.examTypeSlug);
+    const examYear = await resolveExamYear(input, examType.id);
+    const subject = await resolveSubject(input);
+    const payload = normalizeQuestionPayload(input, examType);
     const row = await prisma.question.create({
       data: {
         ...payload,
-        subjectId,
-        classLevels: { create: classIds.map((classLevelId) => ({ classLevelId })) },
+        examTypeId: examType.id,
+        examYearId: examYear.id,
+        subjectId: subject.id,
       },
       include: questionInclude,
     });
@@ -177,27 +470,32 @@ export const QuestionsService = {
   },
 
   async update(id: string, input: any) {
-    const existing = await prisma.question.findUnique({ where: { id } });
+    const existing = await prisma.question.findUnique({ where: { id }, include: questionInclude });
     if (!existing) throw { status: 404, message: 'Question not found.' };
-    const payload = normalizeQuestionPayload(input, existing);
-    const subjectId =
+    const examType =
+      input?.examTypeId !== undefined || input?.examType !== undefined || input?.examTypeSlug !== undefined
+        ? await resolveExamType(input.examTypeId ?? input.examType ?? input.examTypeSlug)
+        : existing.examType;
+    const examYear =
+      input?.examYearId !== undefined || input?.yearId !== undefined || input?.year !== undefined
+        ? await resolveExamYear(input, examType.id, existing)
+        : await resolveExamYear({}, examType.id, existing);
+    const subject =
       input?.subjectId !== undefined || input?.subjectSlug !== undefined
-        ? await resolveSubjectId(input)
-        : existing.subjectId;
-    const classIds = input?.classSlugs !== undefined ? await resolveClassIds(input.classSlugs) : null;
-    await prisma.$transaction(async (tx) => {
-      await tx.question.update({ where: { id }, data: { ...payload, subjectId } });
-      if (classIds) {
-        await tx.questionClassLevel.deleteMany({ where: { questionId: id } });
-        if (classIds.length) {
-          await tx.questionClassLevel.createMany({
-            data: classIds.map((classLevelId) => ({ questionId: id, classLevelId })),
-          });
-        }
-      }
+        ? await resolveSubject(input)
+        : existing.subject;
+    const payload = normalizeQuestionPayload(input, examType, existing);
+    const row = await prisma.question.update({
+      where: { id },
+      data: {
+        ...payload,
+        examTypeId: examType.id,
+        examYearId: examYear.id,
+        subjectId: subject.id,
+      },
+      include: questionInclude,
     });
-    const fresh = await prisma.question.findUnique({ where: { id }, include: questionInclude });
-    return serializeQuestion(fresh, { includeAnswer: true });
+    return serializeQuestion(row, { includeAnswer: true });
   },
 
   async remove(id: string) {
@@ -206,7 +504,32 @@ export const QuestionsService = {
     await prisma.question.delete({ where: { id } });
     return { deleted: true };
   },
+
+  async bankSubjects(query: any = {}) {
+    const examTypeId = String(query.examTypeId ?? query.examType ?? '');
+    const examYearId = String(query.examYearId ?? query.yearId ?? '');
+    const where: any = {};
+    if (examTypeId) where.examTypeId = examTypeId;
+    if (examYearId) where.examYearId = examYearId;
+    const [subjects, grouped] = await Promise.all([
+      prisma.subject.findMany({ orderBy: [{ order: 'asc' }, { name: 'asc' }] }),
+      prisma.question.groupBy({
+        by: ['subjectId'],
+        where,
+        _count: { _all: true },
+      }),
+    ]);
+    const counts = new Map(grouped.map((row) => [row.subjectId, row._count._all]));
+    return subjects.map((subject) => ({
+      ...serializeSubject(subject),
+      questionCount: counts.get(subject.id) ?? 0,
+    }));
+  },
 };
+
+// ─── Practice sets (legacy curated sets) ───────────────────────────────────────
+
+const examBodyValues = ['JAMB', 'WAEC', 'NECO', 'BECE', 'SCHOOL'] as const;
 
 export const PracticeAdminService = {
   async listExams(query: any = {}) {
@@ -332,38 +655,52 @@ export const PracticeAdminService = {
       const full = serializeQuestion(row, { includeAnswer: false });
       return {
         id: full.id,
-        kind: full.kind,
+        questionType: full.questionType,
         subjectSlug: full.subjectSlug,
         subjectName: full.subjectName,
-        classSlugs: full.classSlugs,
+        examTypeSlug: full.examTypeSlug,
+        examTypeName: full.examTypeName,
+        examYear: full.examYear,
         topic: full.topic,
         question: full.question,
         difficulty: full.difficulty,
-        examBody: full.examBody,
-        examYear: full.examYear,
       };
     });
   },
 
   async listAttempts(query: any = {}) {
-    const where: any = {};
-    if (query.examId) where.examId = String(query.examId);
-    if (query.studentId) where.userId = String(query.studentId);
-    const rows = await prisma.practiceAttempt.findMany({
-      where,
-      include: { exam: true, user: { include: { classLevel: true } } },
-      orderBy: { submittedAt: 'desc' },
-      take: 250,
-    });
-    return rows.map((row) => ({
+    const wherePractice: any = {};
+    if (query.examId) wherePractice.examId = String(query.examId);
+    if (query.studentId) wherePractice.userId = String(query.studentId);
+    const whereCbt: any = { status: { in: ['SUBMITTED', 'EXPIRED'] } };
+    if (query.studentId) whereCbt.userId = String(query.studentId);
+
+    const [practiceRows, cbtRows] = await Promise.all([
+      prisma.practiceAttempt.findMany({
+        where: wherePractice,
+        include: { exam: true, user: true },
+        orderBy: { submittedAt: 'desc' },
+        take: 250,
+      }),
+      prisma.cbtSession.findMany({
+        where: whereCbt,
+        include: { examType: true, user: true },
+        orderBy: { submittedAt: 'desc' },
+        take: 250,
+      }),
+    ]);
+
+    const practice = practiceRows.map((row) => ({
       id: row.id,
+      kind: 'PRACTICE' as const,
       examId: row.examId,
-      examTitle: row.exam?.title ?? 'CBT Practice',
+      cbtSessionId: null as string | null,
+      examTitle: row.exam?.title ?? 'Practice Set',
       examBody: row.exam?.body ?? 'SCHOOL',
+      examTypeName: row.exam?.body ?? 'SCHOOL',
       studentId: row.userId,
       studentName: row.user?.name ?? 'Guest',
       studentEmail: row.user?.email ?? '',
-      className: row.user?.classLevel?.name ?? null,
       score: row.score,
       total: row.total,
       percent: row.percent,
@@ -372,6 +709,536 @@ export const PracticeAdminService = {
       submittedAt: row.submittedAt,
       date: formatDate(row.submittedAt),
     }));
+    const cbt = cbtRows.map((row) => ({
+      id: row.id,
+      kind: 'CBT' as const,
+      examId: row.id,
+      cbtSessionId: row.id,
+      examTitle: `${row.examType?.name ?? 'CBT'} Simulator`,
+      examBody: row.examType?.name ?? 'CBT',
+      examTypeName: row.examType?.name ?? 'CBT',
+      studentId: row.userId,
+      studentName: row.user?.name ?? 'Guest',
+      studentEmail: row.user?.email ?? '',
+      score: row.score,
+      total: row.total,
+      percent: row.percent,
+      timeSpentSec: row.timeSpentSec,
+      xpEarned: row.xpEarned,
+      submittedAt: row.submittedAt ?? row.startedAt,
+      date: formatDate(row.submittedAt ?? row.startedAt),
+    }));
+
+    return [...practice, ...cbt]
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+      .slice(0, 250);
+  },
+};
+
+// ─── Dynamic CBT simulator ─────────────────────────────────────────────────────
+
+type YearStrategy = 'RANDOM' | 'BALANCED' | 'LATEST';
+
+const shuffle = <T,>(items: T[]): T[] => {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+};
+
+const pickQuestions = (
+  pool: Array<{ id: string; examYearId: string; year: number }>,
+  count: number,
+  strategy: YearStrategy,
+  maxPerYear: number | null,
+): string[] => {
+  const cap = maxPerYear && maxPerYear > 0 ? maxPerYear : Number.POSITIVE_INFINITY;
+  const byYear = new Map<number, Array<{ id: string; examYearId: string; year: number }>>();
+  for (const row of pool) {
+    const list = byYear.get(row.year) ?? [];
+    list.push(row);
+    byYear.set(row.year, list);
+  }
+  for (const [year, list] of byYear.entries()) byYear.set(year, shuffle(list));
+
+  const yearsAsc = [...byYear.keys()].sort((a, b) => a - b);
+  const picked: Array<{ id: string; examYearId: string; year: number }> = [];
+
+  if (strategy === 'LATEST') {
+    const yearsDesc = [...yearsAsc].reverse();
+    for (const year of yearsDesc) {
+      const list = byYear.get(year) ?? [];
+      const take = Math.min(cap, count - picked.length, list.length);
+      picked.push(...list.slice(0, take));
+      if (picked.length >= count) break;
+    }
+  } else if (strategy === 'BALANCED') {
+    const usage = new Map<number, number>();
+    let progress = true;
+    while (picked.length < count && progress) {
+      progress = false;
+      for (const year of yearsAsc) {
+        if (picked.length >= count) break;
+        const used = usage.get(year) ?? 0;
+        const list = byYear.get(year) ?? [];
+        if (used >= cap || used >= list.length) continue;
+        picked.push(list[used]);
+        usage.set(year, used + 1);
+        progress = true;
+      }
+    }
+  } else {
+    const shuffled = shuffle(pool);
+    const usage = new Map<number, number>();
+    for (const row of shuffled) {
+      if (picked.length >= count) break;
+      const used = usage.get(row.year) ?? 0;
+      if (used >= cap) continue;
+      picked.push(row);
+      usage.set(row.year, used + 1);
+    }
+  }
+
+  if (picked.length < count) {
+    throw {
+      status: 400,
+      message: `Not enough published objective questions for the selected filters (need ${count}, found ${picked.length}).`,
+    };
+  }
+  return picked.map((row) => row.id);
+};
+
+const serializeCbtResult = (
+  session: any,
+  questions: any[],
+  answers: Record<string, number>,
+) => ({
+  id: session.id,
+  sessionId: session.id,
+  examId: session.id,
+  examTitle: `${session.examType?.name ?? 'CBT'} Simulator`,
+  mode: session.mode,
+  status: session.status,
+  examType: session.examType
+    ? {
+        id: session.examType.id,
+        slug: session.examType.slug,
+        name: session.examType.name,
+        icon: session.examType.icon,
+      }
+    : null,
+  subjects: session.subjectSummary ?? [],
+  config: session.config ?? {},
+  score: session.score,
+  total: session.total,
+  percent: session.percent,
+  timeSpentSec: session.timeSpentSec,
+  date: formatDate(session.submittedAt ?? session.startedAt),
+  startedAt: session.startedAt,
+  submittedAt: session.submittedAt,
+  expiresAt: session.expiresAt,
+  durationMins: session.durationMins,
+  xpEarned: session.xpEarned ?? 0,
+  saved: Boolean(session.userId),
+  answers,
+  questions: questions.map((link) => ({
+    ...serializeQuestion(link.question, { includeAnswer: true }),
+    chosen: answers[link.questionId] ?? null,
+    sessionOrder: link.order,
+  })),
+});
+
+const cbtSessionInclude = {
+  examType: true,
+  questions: {
+    orderBy: { order: 'asc' as const },
+    include: {
+      question: {
+        include: { subject: true, examType: true, examYear: true },
+      },
+    },
+  },
+} as const;
+
+const assertSessionToken = (session: any, token: unknown) => {
+  const provided = String(token ?? '').trim();
+  if (!provided || provided !== session.accessToken) {
+    throw { status: 404, message: 'CBT session not found.' };
+  }
+};
+
+const getSessionOrThrow = async (id: string) => {
+  const session = await prisma.cbtSession.findUnique({ where: { id }, include: cbtSessionInclude });
+  if (!session) throw { status: 404, message: 'CBT session not found.' };
+  return session;
+};
+
+const gradeSession = async (
+  session: any,
+  rawAnswers: Record<string, unknown>,
+  opts: { expired?: boolean; timeSpentSec?: unknown } = {},
+) => {
+  const links = session.questions ?? [];
+  const answers: Record<string, number> = {};
+  for (const link of links) {
+    const question = link.question;
+    const optionCount = Array.isArray(question.options) ? question.options.length : 0;
+    const value = Number(rawAnswers[question.id]);
+    if (Number.isInteger(value) && value >= 0 && value < optionCount) {
+      answers[question.id] = value;
+    }
+  }
+  const score = links.reduce(
+    (sum: number, link: any) => sum + (answers[link.questionId] === link.question.answerIndex ? 1 : 0),
+    0,
+  );
+  const total = links.length;
+  const percent = total ? Math.round((score / total) * 100) : 0;
+  const maxTime = session.durationMins * 60;
+  const elapsed = Math.max(0, Math.round((Date.now() - new Date(session.startedAt).getTime()) / 1000));
+  const timeSpentSec = Math.min(
+    maxTime,
+    Math.max(0, Math.round(Number(opts.timeSpentSec ?? elapsed) || 0)),
+  );
+  const settings = await SettingsService.get();
+  const xpEarned =
+    score * (settings.xp.correctAnswer ?? 25) + (percent >= 70 ? settings.xp.passBonus ?? 50 : 0);
+  const status = opts.expired ? 'EXPIRED' : 'SUBMITTED';
+  const updated = await prisma.cbtSession.update({
+    where: { id: session.id },
+    data: {
+      status,
+      score,
+      total,
+      percent,
+      timeSpentSec,
+      answers,
+      xpEarned: session.userId ? xpEarned : 0,
+      submittedAt: new Date(),
+    },
+    include: cbtSessionInclude,
+  });
+  return serializeCbtResult(updated, updated.questions, answers);
+};
+
+export const CbtService = {
+  async createSession(input: any, userId?: string | null) {
+    const examType = await resolveExamType(input?.examTypeId ?? input?.examType ?? input?.examTypeSlug);
+    if (!examType.isActive) throw { status: 400, message: 'This exam simulator is not available.' };
+
+    const presetConfig = sanitizeSimulatorConfig(examType.simulatorConfig);
+    const mode = String(input?.mode ?? 'CUSTOM').trim().toUpperCase() === 'PRESET' ? 'PRESET' : 'CUSTOM';
+    const isPreset = mode === 'PRESET';
+
+    const rawSubjects: any[] = Array.isArray(input?.subjects) ? input.subjects : [];
+    if (rawSubjects.length === 0) throw { status: 400, message: 'Select at least one subject.' };
+
+    const subjectRequests: Array<{ subject: any; count: number }> = [];
+    const seen = new Set<string>();
+    for (const raw of rawSubjects) {
+      const slugOrId = String(raw?.subjectSlug ?? raw?.subjectId ?? raw?.slug ?? '').trim();
+      if (!slugOrId) continue;
+      const subject = await prisma.subject.findFirst({
+        where: { OR: [{ id: slugOrId }, { slug: slugOrId.toLowerCase() }], status: 'PUBLISHED' },
+      });
+      if (!subject) throw { status: 400, message: `Subject "${slugOrId}" was not found.` };
+      if (seen.has(subject.id)) throw { status: 400, message: `Subject "${subject.name}" was selected twice.` };
+      seen.add(subject.id);
+      const count = isPreset
+        ? Number(presetConfig?.questionsPerSubject ?? 40)
+        : toInt(raw?.count ?? raw?.questionCount, 10, 1, 200);
+      subjectRequests.push({ subject, count });
+    }
+    if (subjectRequests.length === 0) throw { status: 400, message: 'Select at least one subject.' };
+
+    if (isPreset) {
+      const required = Number(presetConfig?.subjectCount ?? 4);
+      if (subjectRequests.length !== required) {
+        throw { status: 400, message: `Select exactly ${required} subjects for this simulator.` };
+      }
+      for (const mandatorySlug of presetConfig?.mandatorySubjectSlugs ?? []) {
+        if (!subjectRequests.some((item) => item.subject.slug === mandatorySlug)) {
+          const mandatory = await prisma.subject.findUnique({ where: { slug: mandatorySlug } });
+          throw {
+            status: 400,
+            message: `${mandatory?.name ?? mandatorySlug} is compulsory for this simulator.`,
+          };
+        }
+      }
+      // English first for exam realism.
+      const mandatoryOrder = presetConfig?.mandatorySubjectSlugs ?? [];
+      if (mandatoryOrder.length) {
+        subjectRequests.sort((a, b) => {
+          const ai = mandatoryOrder.indexOf(a.subject.slug);
+          const bi = mandatoryOrder.indexOf(b.subject.slug);
+          if (ai !== -1 || bi !== -1) return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+          return 0;
+        });
+      }
+    }
+
+    const durationMins = isPreset
+      ? Number(presetConfig?.durationMins ?? 120)
+      : (() => {
+          const hours = Number(input?.hours);
+          const minutes = Number(input?.minutes);
+          if (Number.isFinite(hours) || Number.isFinite(minutes)) {
+            return Math.min(600, Math.max(1, Math.round((Number(hours) || 0) * 60 + (Number(minutes) || 0))));
+          }
+          return toInt(input?.durationMins, 30, 1, 600);
+        })();
+
+    const selectedYearNumbers = Array.isArray(input?.years)
+      ? Array.from(
+          new Set(
+            input.years
+              .map((value: any) => Number(value))
+              .filter((value: number) => Number.isInteger(value)),
+          ),
+        )
+      : [];
+    const yearRows = await prisma.examYear.findMany({
+      where: {
+        examTypeId: examType.id,
+        ...(selectedYearNumbers.length ? { year: { in: selectedYearNumbers as number[] } } : {}),
+      },
+      orderBy: { year: 'asc' },
+    });
+    if (yearRows.length === 0) {
+      throw { status: 400, message: 'No exam years match your selection for this exam type.' };
+    }
+    const yearIdToNumber = new Map(yearRows.map((row) => [row.id, row.year]));
+
+    const strategyRaw = String(input?.yearStrategy ?? 'RANDOM').toUpperCase();
+    const strategy: YearStrategy =
+      strategyRaw === 'BALANCED' || strategyRaw === 'LATEST' ? strategyRaw : 'RANDOM';
+    const maxPerYearRaw = Number(input?.maxPerYear);
+    const maxPerYear =
+      Number.isInteger(maxPerYearRaw) && maxPerYearRaw > 0 ? Math.min(500, maxPerYearRaw) : null;
+    const difficultyRaw = String(input?.difficulty ?? '').toUpperCase();
+    const difficulty = ['EASY', 'MEDIUM', 'HARD'].includes(difficultyRaw) ? difficultyRaw : null;
+    const topic = String(input?.topic ?? '').trim().slice(0, 120);
+
+    const selectedQuestionIds: Array<{ subjectId: string; questionIds: string[] }> = [];
+    for (const request of subjectRequests) {
+      const where: any = {
+        examTypeId: examType.id,
+        examYearId: { in: yearRows.map((row) => row.id) },
+        subjectId: request.subject.id,
+        questionType: 'OBJECTIVE',
+        status: 'PUBLISHED',
+      };
+      if (difficulty) where.difficulty = difficulty;
+      if (topic) where.topic = { contains: topic, mode: 'insensitive' };
+      const pool = await prisma.question.findMany({
+        where,
+        select: { id: true, examYearId: true },
+        orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+      });
+      const enriched = pool
+        .map((row) => ({ ...row, year: yearIdToNumber.get(row.examYearId) ?? 0 }))
+        .filter((row) => row.year > 0);
+      let picked: string[];
+      try {
+        picked = pickQuestions(enriched, request.count, strategy, maxPerYear);
+      } catch (err: any) {
+        throw {
+          status: 400,
+          message: `${request.subject.name}: ${err?.message ?? 'Not enough questions for the selected filters.'}`,
+        };
+      }
+      selectedQuestionIds.push({ subjectId: request.subject.id, questionIds: picked });
+    }
+
+    const ordered = selectedQuestionIds.flatMap((group) =>
+      group.questionIds.map((questionId) => ({ questionId, subjectId: group.subjectId })),
+    );
+    const accessToken = randomBytes(24).toString('hex');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + durationMins * 60_000);
+    const subjectSummary = subjectRequests.map((item) => ({
+      subjectId: item.subject.id,
+      subjectSlug: item.subject.slug,
+      subjectName: item.subject.name,
+      subjectIcon: item.subject.icon,
+      count: item.count,
+    }));
+    const config = {
+      examTypeSlug: examType.slug,
+      examTypeName: examType.name,
+      yearStrategy: strategy,
+      years: yearRows.map((row) => row.year),
+      maxPerYear,
+      difficulty: difficulty ? enumDifficulty(difficulty) : null,
+      topic: topic || null,
+      instructions: isPreset ? presetConfig?.instructions ?? '' : '',
+    };
+
+    const created = await prisma.cbtSession.create({
+      data: {
+        accessToken,
+        userId: userId ?? null,
+        mode: mode as any,
+        examTypeId: examType.id,
+        subjectSummary,
+        config,
+        durationMins,
+        questionCount: ordered.length,
+        expiresAt,
+        questions: {
+          create: ordered.map((item, index) => ({
+            questionId: item.questionId,
+            subjectId: item.subjectId,
+            order: index,
+          })),
+        },
+      },
+      include: cbtSessionInclude,
+    });
+
+    return {
+      id: created.id,
+      accessToken: created.accessToken,
+      mode: created.mode,
+      status: created.status,
+      examType: {
+        id: examType.id,
+        slug: examType.slug,
+        name: examType.name,
+        icon: examType.icon,
+      },
+      durationMins: created.durationMins,
+      questionCount: created.questionCount,
+      startedAt: created.startedAt,
+      expiresAt: created.expiresAt,
+      subjects: subjectSummary,
+      config,
+      instructions: isPreset ? presetConfig?.instructions ?? '' : '',
+      questions: created.questions.map((link) =>
+        serializeCbtQuestion(link.question, {
+          order: link.order,
+          subjectId: link.subjectId,
+          chosenOption: link.chosenOption,
+          flagged: link.flagged,
+        }),
+      ),
+    };
+  },
+
+  async getSession(id: string, token: unknown) {
+    let session = await getSessionOrThrow(id);
+    assertSessionToken(session, token);
+    if (session.status === 'IN_PROGRESS' && session.expiresAt.getTime() <= Date.now()) {
+      const answers = (session.answers ?? {}) as Record<string, unknown>;
+      const result = await gradeSession(session, answers, { expired: true });
+      return { status: 'EXPIRED', result };
+    }
+    if (session.status !== 'IN_PROGRESS') {
+      const answers = (session.answers ?? {}) as Record<string, unknown>;
+      return {
+        status: session.status,
+        result: serializeCbtResult(session, session.questions, answers as Record<string, number>),
+      };
+    }
+    return {
+      id: session.id,
+      mode: session.mode,
+      status: session.status,
+      examType: {
+        id: session.examType.id,
+        slug: session.examType.slug,
+        name: session.examType.name,
+        icon: session.examType.icon,
+      },
+      durationMins: session.durationMins,
+      questionCount: session.questionCount,
+      startedAt: session.startedAt,
+      expiresAt: session.expiresAt,
+      serverNow: new Date(),
+      subjects: session.subjectSummary,
+      config: session.config,
+      instructions: (session.config as any)?.instructions ?? '',
+      questions: session.questions.map((link: any) =>
+        serializeCbtQuestion(link.question, {
+          order: link.order,
+          subjectId: link.subjectId,
+          chosenOption: link.chosenOption,
+          flagged: link.flagged,
+        }),
+      ),
+    };
+  },
+
+  async saveSession(id: string, token: unknown, input: any) {
+    const session = await getSessionOrThrow(id);
+    assertSessionToken(session, token);
+    if (session.status !== 'IN_PROGRESS') return { saved: false, status: session.status };
+    if (session.expiresAt.getTime() <= Date.now()) {
+      const answers = (session.answers ?? {}) as Record<string, unknown>;
+      const result = await gradeSession(session, answers, { expired: true });
+      return { saved: false, status: 'EXPIRED', result };
+    }
+    const rawAnswers = input?.answers && typeof input.answers === 'object' ? input.answers : {};
+    const linksByQuestion = new Map(session.questions.map((link: any) => [link.questionId, link]));
+    const answers: Record<string, number> = {};
+    for (const [questionId, raw] of Object.entries(rawAnswers)) {
+      const link: any = linksByQuestion.get(questionId);
+      if (!link) continue;
+      const value = Number(raw);
+      const optionCount = Array.isArray(link.question.options) ? link.question.options.length : 0;
+      if (Number.isInteger(value) && value >= 0 && value < optionCount) {
+        answers[questionId] = value;
+      }
+    }
+    const flaggedIds = new Set(
+      Array.isArray(input?.flagged) ? input.flagged.map((item: any) => String(item)) : [],
+    );
+    await prisma.$transaction([
+      prisma.cbtSession.update({ where: { id: session.id }, data: { answers } }),
+      ...session.questions.map((link: any) =>
+        prisma.cbtSessionQuestion.update({
+          where: { sessionId_questionId: { sessionId: session.id, questionId: link.questionId } },
+          data: {
+            chosenOption: answers[link.questionId] ?? null,
+            flagged: flaggedIds.has(link.questionId),
+          },
+        }),
+      ),
+    ]);
+    return { saved: true, status: 'IN_PROGRESS' };
+  },
+
+  async submitSession(id: string, token: unknown, input: any, userId?: string | null) {
+    const session = await getSessionOrThrow(id);
+    assertSessionToken(session, token);
+    if (session.status !== 'IN_PROGRESS') {
+      const answers = (session.answers ?? {}) as Record<string, number>;
+      return serializeCbtResult(session, session.questions, answers);
+    }
+    // If a learner signs in mid-session (or token is submitted with a logged-in user), attach it.
+    if (!session.userId && userId) {
+      await prisma.cbtSession.update({ where: { id: session.id }, data: { userId } });
+      session.userId = userId;
+    }
+    const expired = session.expiresAt.getTime() <= Date.now();
+    const answers = input?.answers && typeof input.answers === 'object' ? input.answers : {};
+    return gradeSession(session, answers, { expired, timeSpentSec: input?.timeSpentSec });
+  },
+
+  async getResult(id: string, token: unknown) {
+    const session = await getSessionOrThrow(id);
+    assertSessionToken(session, token);
+    if (session.status === 'IN_PROGRESS') {
+      if (session.expiresAt.getTime() <= Date.now()) {
+        const answers = (session.answers ?? {}) as Record<string, unknown>;
+        return gradeSession(session, answers, { expired: true });
+      }
+      throw { status: 409, message: 'This CBT session has not been submitted yet.' };
+    }
+    const answers = (session.answers ?? {}) as Record<string, number>;
+    return serializeCbtResult(session, session.questions, answers);
   },
 };
 
@@ -394,11 +1261,20 @@ export const gradePracticeAttempt = async (
   const answers: Record<string, number> = {};
   for (const question of questions) {
     const value = Number(rawAnswers[question.id]);
-    if (Number.isInteger(value) && value >= 0 && value < (Array.isArray(question.options) ? question.options.length : 0)) {
+    if (
+      question.questionType === 'OBJECTIVE' &&
+      Number.isInteger(value) &&
+      value >= 0 &&
+      value < (Array.isArray(question.options) ? question.options.length : 0)
+    ) {
       answers[question.id] = value;
     }
   }
-  const score = questions.reduce((sum, question) => sum + (answers[question.id] === question.answerIndex ? 1 : 0), 0);
+  const score = questions.reduce(
+    (sum, question) =>
+      sum + (question.questionType === 'OBJECTIVE' && answers[question.id] === question.answerIndex ? 1 : 0),
+    0,
+  );
   const total = questions.length;
   const percent = total ? Math.round((score / total) * 100) : 0;
   const maxTime = exam.durationMins * 60;
@@ -458,3 +1334,5 @@ export const attemptToReview = async (attempt: any) => {
   const questions = (exam?.questions ?? []).map((link) => link.question).filter(Boolean);
   return serializeAttemptResult(attempt, questions, exam?.title);
 };
+
+export { displayQuestionType };

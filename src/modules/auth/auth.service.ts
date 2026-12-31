@@ -14,7 +14,7 @@ import {
 } from '../permissions/permissions.catalog';
 import { loadMemberPermissions } from '../../middleware/rbac.middleware';
 
-const userInclude = { classLevel: true } as const;
+const userInclude = {} as const;
 
 export const getSecuritySettings = async (): Promise<{ requireStudentApproval: boolean }> => {
   const row = await prisma.elearnSetting.findUnique({ where: { key: 'security' } });
@@ -80,13 +80,6 @@ export class AuthService {
     const existing = await prisma.elearnUser.findUnique({ where: { email } });
     if (existing) throw { status: 409, message: 'An account with this email already exists.' };
 
-    let classLevelId: string | null = null;
-    const classSlug = String(input?.classSlug ?? '').trim();
-    if (classSlug) {
-      const classLevel = await prisma.classLevel.findUnique({ where: { slug: classSlug } });
-      if (classLevel) classLevelId = classLevel.id;
-    }
-
     const security = await getSecuritySettings();
     const status = security.requireStudentApproval ? 'PENDING' : 'ACTIVE';
     // Role is HARD-CODED to STUDENT — signup payloads can never choose a role.
@@ -97,7 +90,6 @@ export class AuthService {
         passwordHash: await AuthUtils.hashPassword(password),
         role: 'STUDENT',
         status,
-        classLevelId,
       },
       include: userInclude,
     });

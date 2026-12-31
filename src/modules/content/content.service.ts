@@ -4,22 +4,19 @@ import {
   joinParagraphs,
   parseClock,
   serializeArticle,
-  serializeClass,
   serializeLesson,
   serializeSubject,
   serializeUpcomingExam,
   serializeVideo,
 } from '../../utils/serializers';
 
-const subjectInclude = { classLevels: { include: { classLevel: true } } } as const;
+const subjectInclude = {} as const;
 const lessonInclude = {
   subject: true,
-  classLevels: { include: { classLevel: true } },
   resources: { orderBy: { order: 'asc' as const } },
 } as const;
 const videoInclude = {
   subject: true,
-  classLevels: { include: { classLevel: true } },
   chapters: { orderBy: { order: 'asc' as const } },
 } as const;
 
@@ -42,16 +39,6 @@ const parseStringArray = (value: unknown): string[] => {
       .filter(Boolean);
   }
   return [];
-};
-
-const resolveClassIds = async (classSlugsInput: unknown): Promise<string[]> => {
-  const slugs = parseStringArray(classSlugsInput);
-  if (slugs.length === 0) return [];
-  const rows = await prisma.classLevel.findMany({ where: { slug: { in: slugs } }, select: { id: true } });
-  if (rows.length !== new Set(slugs).size) {
-    throw { status: 400, message: 'One or more selected classes were not found.' };
-  }
-  return rows.map((row) => row.id);
 };
 
 const resolveSubject = async (input: any) => {
@@ -87,84 +74,6 @@ const dataUrlIsSafe = (value: unknown) => {
   throw { status: 400, message: 'Resource links must start with http(s):// or /.' };
 };
 
-// ─── Classes ───────────────────────────────────────────────────────────────────
-
-export const ClassesService = {
-  async list() {
-    const rows = await prisma.classLevel.findMany({ orderBy: [{ order: 'asc' }, { name: 'asc' }] });
-    return rows.map(serializeClass);
-  },
-
-  async create(input: any) {
-    const name = String(input?.name ?? '').trim();
-    if (!name) throw { status: 400, message: 'Class name is required.' };
-    const slug = await uniqueClassSlug(input?.slug || name);
-    const cls = await prisma.classLevel.create({
-      data: {
-        name,
-        slug,
-        level: String(input?.level ?? 'Senior').trim() || 'Senior',
-        order: toInt(input?.order, 0, 0, 999),
-      },
-    });
-    return serializeClass(cls);
-  },
-
-  async update(id: string, input: any) {
-    const existing = await prisma.classLevel.findUnique({ where: { id } });
-    if (!existing) throw { status: 404, message: 'Class not found.' };
-    const data: any = {};
-    if (input?.name !== undefined) {
-      const name = String(input.name).trim();
-      if (!name) throw { status: 400, message: 'Class name is required.' };
-      data.name = name;
-    }
-    if (input?.slug !== undefined && String(input.slug).trim() !== existing.slug) {
-      data.slug = await uniqueClassSlug(input.slug, id);
-    }
-    if (input?.level !== undefined) data.level = String(input.level).trim() || existing.level;
-    if (input?.order !== undefined) data.order = toInt(input.order, existing.order, 0, 999);
-    const cls = await prisma.classLevel.update({ where: { id }, data });
-    return serializeClass(cls);
-  },
-
-  async remove(id: string) {
-    const existing = await prisma.classLevel.findUnique({
-      where: { id },
-      include: {
-        _count: { select: { students: true, subjects: true, lessons: true, videos: true, questions: true } },
-      },
-    });
-    if (!existing) throw { status: 404, message: 'Class not found.' };
-    const inUse =
-      existing._count.students + existing._count.subjects + existing._count.lessons +
-      existing._count.videos + existing._count.questions;
-    if (inUse > 0) {
-      throw { status: 409, message: 'This class is still linked to students or content. Remove those links first.' };
-    }
-    await prisma.classLevel.delete({ where: { id } });
-    return { deleted: true };
-  },
-};
-
-const uniqueClassSlug = async (source: unknown, excludeId?: string) => {
-  const base = String(source ?? 'class')
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || `class-${Date.now().toString(36)}`;
-  const rows = await prisma.classLevel.findMany({
-    where: { slug: { startsWith: base } },
-    select: { id: true, slug: true },
-  });
-  const taken = new Set(rows.filter((r) => r.id !== excludeId).map((r) => r.slug));
-  if (!taken.has(base)) return base;
-  let n = 2;
-  while (taken.has(`${base}-${n}`)) n += 1;
-  return `${base}-${n}`;
-};
-
 // ─── Subjects ──────────────────────────────────────────────────────────────────
 
 export const SubjectsService = {
@@ -186,7 +95,6 @@ export const SubjectsService = {
   async create(input: any) {
     const name = String(input?.name ?? '').trim();
     if (!name) throw { status: 400, message: 'Subject name is required.' };
-    const classIds = await resolveClassIds(input?.classSlugs);
     const slug = await uniqueSlug('subject', input?.slug || name);
     const subject = await prisma.subject.create({
       data: {
@@ -197,9 +105,6 @@ export const SubjectsService = {
         description: String(input?.description ?? '').slice(0, 600),
         order: toInt(input?.order, 0, 0, 999),
         status: parseStatus(input?.status, 'PUBLISHED'),
-        classLevels: {
-          create: classIds.map((classLevelId) => ({ classLevelId })),
-        },
       },
       include: subjectInclude,
     });
@@ -223,18 +128,9 @@ export const SubjectsService = {
     if (input?.description !== undefined) data.description = String(input.description).slice(0, 600);
     if (input?.order !== undefined) data.order = toInt(input.order, existing.order, 0, 999);
     if (input?.status !== undefined) data.status = parseStatus(input.status, existing.status as any);
-    const classIds = input?.classSlugs !== undefined ? await resolveClassIds(input.classSlugs) : null;
-    await prisma.$transaction(async (tx) => {
-      if (Object.keys(data).length > 0) await tx.subject.update({ where: { id }, data });
-      if (classIds) {
-        await tx.subjectClassLevel.deleteMany({ where: { subjectId: id } });
-        if (classIds.length) {
-          await tx.subjectClassLevel.createMany({
-            data: classIds.map((classLevelId) => ({ subjectId: id, classLevelId })),
-          });
-        }
-      }
-    });
+    if (Object.keys(data).length > 0) {
+      await prisma.subject.update({ where: { id }, data });
+    }
     const fresh = await prisma.subject.findUnique({ where: { id }, include: subjectInclude });
     return serializeSubject(fresh);
   },
@@ -263,7 +159,6 @@ export const LessonsService = {
   async list(query: any = {}) {
     const where: any = {};
     if (query.subject) where.subject = { slug: String(query.subject) };
-    if (query.classSlug) where.classLevels = { some: { classLevel: { slug: String(query.classSlug) } } };
     if (query.status && ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(query.status).toUpperCase())) {
       where.status = String(query.status).toUpperCase();
     }
@@ -287,7 +182,6 @@ export const LessonsService = {
     const title = String(input?.title ?? '').trim();
     if (!title) throw { status: 400, message: 'Lesson title is required.' };
     const subject = await resolveSubject(input);
-    const classIds = await resolveClassIds(input?.classSlugs);
     const status = parseStatus(input?.status, 'DRAFT');
     const resources = normalizeResources(input?.resources);
     const slug = await uniqueSlug('lesson', input?.slug || title);
@@ -305,7 +199,6 @@ export const LessonsService = {
         status,
         publishedAt: status === 'PUBLISHED' ? new Date() : null,
         authorId: actorId,
-        classLevels: { create: classIds.map((classLevelId) => ({ classLevelId })) },
         resources: { create: resources.map((resource, index) => ({ ...resource, order: index })) },
       },
       include: lessonInclude,
@@ -338,18 +231,9 @@ export const LessonsService = {
       data.status = parseStatus(input.status, existing.status as any);
       if (data.status === 'PUBLISHED' && !existing.publishedAt) data.publishedAt = new Date();
     }
-    const classIds = input?.classSlugs !== undefined ? await resolveClassIds(input.classSlugs) : null;
     const resources = input?.resources !== undefined ? normalizeResources(input.resources) : null;
     await prisma.$transaction(async (tx) => {
       if (Object.keys(data).length > 0) await tx.lesson.update({ where: { id }, data });
-      if (classIds) {
-        await tx.lessonClassLevel.deleteMany({ where: { lessonId: id } });
-        if (classIds.length) {
-          await tx.lessonClassLevel.createMany({
-            data: classIds.map((classLevelId) => ({ lessonId: id, classLevelId })),
-          });
-        }
-      }
       if (resources) {
         await tx.lessonResource.deleteMany({ where: { lessonId: id } });
         if (resources.length) {
@@ -388,7 +272,6 @@ export const VideosService = {
   async list(query: any = {}) {
     const where: any = {};
     if (query.subject) where.subject = { slug: String(query.subject) };
-    if (query.classSlug) where.classLevels = { some: { classLevel: { slug: String(query.classSlug) } } };
     if (query.status && ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(query.status).toUpperCase())) {
       where.status = String(query.status).toUpperCase();
     }
@@ -412,7 +295,6 @@ export const VideosService = {
     const title = String(input?.title ?? '').trim();
     if (!title) throw { status: 400, message: 'Video title is required.' };
     const subject = await resolveSubject(input);
-    const classIds = await resolveClassIds(input?.classSlugs);
     const status = parseStatus(input?.status, 'DRAFT');
     const chapters = normalizeChapters(input?.chapters);
     const slug = await uniqueSlug('videoLesson', input?.slug || title);
@@ -429,7 +311,6 @@ export const VideosService = {
         order: toInt(input?.order, 0, 0, 999),
         status,
         publishedAt: status === 'PUBLISHED' ? new Date() : null,
-        classLevels: { create: classIds.map((classLevelId) => ({ classLevelId })) },
         chapters: { create: chapters.map((chapter, index) => ({ ...chapter, order: index })) },
       },
       include: videoInclude,
@@ -462,18 +343,9 @@ export const VideosService = {
       data.status = parseStatus(input.status, existing.status as any);
       if (data.status === 'PUBLISHED' && !existing.publishedAt) data.publishedAt = new Date();
     }
-    const classIds = input?.classSlugs !== undefined ? await resolveClassIds(input.classSlugs) : null;
     const chapters = input?.chapters !== undefined ? normalizeChapters(input.chapters) : null;
     await prisma.$transaction(async (tx) => {
       if (Object.keys(data).length > 0) await tx.videoLesson.update({ where: { id }, data });
-      if (classIds) {
-        await tx.videoClassLevel.deleteMany({ where: { videoId: id } });
-        if (classIds.length) {
-          await tx.videoClassLevel.createMany({
-            data: classIds.map((classLevelId) => ({ videoId: id, classLevelId })),
-          });
-        }
-      }
       if (chapters) {
         await tx.videoChapter.deleteMany({ where: { videoId: id } });
         if (chapters.length) {

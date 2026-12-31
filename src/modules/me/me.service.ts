@@ -1,7 +1,12 @@
 import { prisma } from '../../lib/prisma';
-import { serializeAttemptResult, serializeUser } from '../../utils/serializers';
+import {
+  formatDate,
+  serializeAttemptResult,
+  serializeQuestion,
+  serializeUser,
+} from '../../utils/serializers';
 
-const questionInclude = { subject: true, classLevels: { include: { classLevel: true } } } as const;
+const questionInclude = { subject: true, examType: true, examYear: true } as const;
 
 const bookmarkFormat = (row: { targetType: string; targetId: string }) =>
   row.targetType === 'VIDEO' ? `video:${row.targetId}` : row.targetId;
@@ -22,8 +27,8 @@ const completedList = async (userId: string) => {
 
 export const MeService = {
   async overview(userId: string) {
-    const [user, completedLessons, bookmarks, attempts] = await Promise.all([
-      prisma.elearnUser.findUnique({ where: { id: userId }, include: { classLevel: true } }),
+    const [user, completedLessons, bookmarks, attempts, cbtSessions] = await Promise.all([
+      prisma.elearnUser.findUnique({ where: { id: userId } }),
       completedList(userId),
       bookmarkList(userId),
       prisma.practiceAttempt.findMany({
@@ -41,12 +46,70 @@ export const MeService = {
           },
         },
       }),
+      prisma.cbtSession.findMany({
+        where: { userId, status: { in: ['SUBMITTED', 'EXPIRED'] } },
+        orderBy: { submittedAt: 'desc' },
+        take: 25,
+        include: {
+          examType: true,
+          questions: {
+            orderBy: { order: 'asc' },
+            include: { question: { include: questionInclude } },
+          },
+        },
+      }),
     ]);
     if (!user) throw { status: 404, message: 'Account not found.' };
-    const results = attempts.map((attempt) => {
+
+    const practiceResults = attempts.map((attempt) => {
       const questions = (attempt.exam?.questions ?? []).map((link) => link.question).filter(Boolean);
-      return serializeAttemptResult(attempt, questions, attempt.exam?.title);
+      return {
+        submittedAt: attempt.submittedAt,
+        result: serializeAttemptResult(attempt, questions, attempt.exam?.title),
+      };
     });
+    const cbtResults = cbtSessions.map((session) => {
+      const answers = (session.answers ?? {}) as Record<string, number>;
+      return {
+        submittedAt: session.submittedAt ?? session.startedAt,
+        result: {
+          id: session.id,
+          sessionId: session.id,
+          examId: session.id,
+          examTitle: `${session.examType?.name ?? 'CBT'} Simulator`,
+          mode: session.mode,
+          status: session.status,
+          score: session.score,
+          total: session.total,
+          percent: session.percent,
+          timeSpentSec: session.timeSpentSec,
+          date: formatDate(session.submittedAt ?? session.startedAt),
+          durationMins: session.durationMins,
+          answers,
+          xpEarned: session.xpEarned,
+          saved: true,
+          examType: session.examType
+            ? {
+                id: session.examType.id,
+                slug: session.examType.slug,
+                name: session.examType.name,
+                icon: session.examType.icon,
+              }
+            : null,
+          subjects: session.subjectSummary,
+          config: session.config,
+          questions: session.questions.map((link) => ({
+            ...serializeQuestion(link.question, { includeAnswer: true }),
+            chosen: answers[link.questionId] ?? null,
+          })),
+        },
+      };
+    });
+    const results = [...practiceResults, ...cbtResults]
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+      .slice(0, 25)
+      .map((entry) => entry.result);
+
     return {
       user: serializeUser(user, []),
       completedLessons,

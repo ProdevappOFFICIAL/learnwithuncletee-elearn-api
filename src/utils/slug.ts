@@ -22,12 +22,14 @@ export const slugify = (value: unknown): string => {
 export const isValidSlug = (value: string) =>
   /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) && value.length >= 2 && value.length <= 100;
 
-type SlugModel = 'subject' | 'lesson' | 'videoLesson' | 'article' | 'qaThread';
+type SlugModel = 'subject' | 'lesson' | 'videoLesson' | 'article' | 'qaThread' | 'examType';
 
 const delegate = (model: SlugModel): any => {
   switch (model) {
     case 'subject':
       return prisma.subject;
+    case 'examType':
+      return prisma.examType;
     case 'lesson':
       return prisma.lesson;
     case 'videoLesson':

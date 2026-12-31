@@ -13,7 +13,7 @@ import {
   sanitizeMemberPermissions,
 } from '../permissions/permissions.catalog';
 
-const accountInclude = { classLevel: true, memberPermissions: true } as const;
+const accountInclude = { memberPermissions: true } as const;
 
 const permissionsOf = (user: any): string[] => {
   if (user.role === 'ADMIN') return [...ALL_PERMISSION_KEYS];
@@ -50,14 +50,6 @@ const assertEmail = (value: unknown) => {
   const email = normalizeEmail(value);
   if (!isValidEmail(email)) throw { status: 400, message: 'Enter a valid email address.' };
   return email;
-};
-
-const resolveClassId = async (classSlug: unknown): Promise<string | null | undefined> => {
-  if (classSlug === undefined) return undefined;
-  if (classSlug === null || classSlug === '') return null;
-  const row = await prisma.classLevel.findUnique({ where: { slug: String(classSlug) } });
-  if (!row) throw { status: 400, message: 'Selected class was not found.' };
-  return row.id;
 };
 
 const revokeSessions = (userId: string) =>
@@ -111,7 +103,6 @@ export const AccountsService = {
     const password = validatePasswordStrength(input?.password);
     const existing = await prisma.elearnUser.findUnique({ where: { email } });
     if (existing) throw { status: 409, message: 'An account with this email already exists.' };
-    const classLevelId = await resolveClassId(input?.classSlug);
     const permissions = role === 'MEMBER' ? sanitizeMemberPermissions(input?.permissions) : [];
     const user = await prisma.elearnUser.create({
       data: {
@@ -120,7 +111,6 @@ export const AccountsService = {
         passwordHash: await AuthUtils.hashPassword(password),
         role,
         status: 'ACTIVE',
-        classLevelId: classLevelId ?? null,
         ...(permissions.length
           ? {
               memberPermissions: {
@@ -140,7 +130,6 @@ export const AccountsService = {
     const password = validatePasswordStrength(input?.password);
     const existing = await prisma.elearnUser.findUnique({ where: { email } });
     if (existing) throw { status: 409, message: 'An account with this email already exists.' };
-    const classLevelId = await resolveClassId(input?.classSlug);
     const statusRaw = input?.status ? parseStatus(input.status) : 'ACTIVE';
     const user = await prisma.elearnUser.create({
       data: {
@@ -149,7 +138,6 @@ export const AccountsService = {
         passwordHash: await AuthUtils.hashPassword(password),
         role: 'STUDENT',
         status: statusRaw,
-        classLevelId: classLevelId ?? null,
       },
       include: accountInclude,
     });
@@ -173,8 +161,6 @@ export const AccountsService = {
     if (input?.avatarUrl !== undefined) {
       data.avatarUrl = input.avatarUrl ? String(input.avatarUrl).slice(0, 500) : null;
     }
-    const classLevelId = await resolveClassId(input?.classSlug);
-    if (classLevelId !== undefined) data.classLevelId = classLevelId;
 
     let nextRole = target.role;
     if (input?.role !== undefined) {

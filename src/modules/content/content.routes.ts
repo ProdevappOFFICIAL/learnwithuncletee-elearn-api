@@ -1,7 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requirePermission } from '../../middleware/rbac.middleware';
 import {
-  ClassesService,
   LessonsService,
   NewsService,
   SettingsService,
@@ -15,35 +14,6 @@ type Handler = (req: Request, res: Response, next: NextFunction) => Promise<void
 const wrap = (handler: Handler) => (req: Request, res: Response, next: NextFunction) => {
   handler(req, res, next).catch(next);
 };
-
-// ── Classes (read for all staff; writes need classes.manage) ──────────────────
-router.get(
-  '/classes',
-  wrap(async (_req, res) => {
-    res.json({ success: true, data: await ClassesService.list() });
-  }),
-);
-router.post(
-  '/classes',
-  requirePermission('classes.manage'),
-  wrap(async (req, res) => {
-    res.status(201).json({ success: true, message: 'Class created.', data: await ClassesService.create(req.body ?? {}) });
-  }),
-);
-router.patch(
-  '/classes/:id',
-  requirePermission('classes.manage'),
-  wrap(async (req, res) => {
-    res.json({ success: true, message: 'Class updated.', data: await ClassesService.update(String(req.params.id), req.body ?? {}) });
-  }),
-);
-router.delete(
-  '/classes/:id',
-  requirePermission('classes.manage'),
-  wrap(async (req, res) => {
-    res.json({ success: true, message: 'Class deleted.', data: await ClassesService.remove(String(req.params.id)) });
-  }),
-);
 
 // ── Subjects ───────────────────────────────────────────────────────────────────
 router.get(

@@ -56,7 +56,6 @@ export const OverviewService = {
         where: { role: 'STUDENT' },
         orderBy: { createdAt: 'desc' },
         take: 5,
-        include: { classLevel: true },
       }),
     ]);
 
@@ -105,7 +104,6 @@ export const OverviewService = {
         name: row.name,
         email: row.email,
         status: row.status,
-        className: row.classLevel?.name ?? null,
         createdAt: row.createdAt,
       })),
     };

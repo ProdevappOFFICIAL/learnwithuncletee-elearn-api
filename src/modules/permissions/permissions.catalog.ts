@@ -18,7 +18,7 @@ export const ELEARN_PERMISSIONS: ElearnPermissionDef[] = [
     key: 'content.subjects',
     label: 'Subjects',
     group: 'Content',
-    description: 'Create, edit and remove subjects and their class links.',
+    description: 'Create, edit and remove subjects shown across study and exam pages.',
   },
   {
     key: 'content.lessons',
@@ -40,9 +40,9 @@ export const ELEARN_PERMISSIONS: ElearnPermissionDef[] = [
   },
   {
     key: 'assessments.questions',
-    label: 'Question Bank & Past Questions',
+    label: 'Question Bank',
     group: 'Assessments',
-    description: 'Add and edit practice and past-exam questions with answers and explanations.',
+    description: 'Manage exam types, exam years and exam questions with explanations and diagrams.',
   },
   {
     key: 'assessments.practice',
@@ -87,13 +87,6 @@ export const ELEARN_PERMISSIONS: ElearnPermissionDef[] = [
     label: 'Students',
     group: 'Accounts',
     description: 'View, approve, suspend and reset passwords for student accounts.',
-    adminOnly: true,
-  },
-  {
-    key: 'classes.manage',
-    label: 'Classes',
-    group: 'Accounts',
-    description: 'Manage the JSS and SSS class levels.',
     adminOnly: true,
   },
   {

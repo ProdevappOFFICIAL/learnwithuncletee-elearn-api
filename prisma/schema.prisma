@@ -35,8 +35,6 @@ model ElearnUser {
   role             ElearnRole          @default(STUDENT)
   status           ElearnAccountStatus @default(ACTIVE)
   avatarUrl        String?
-  classLevelId     String?
-  classLevel       ClassLevel?         @relation(fields: [classLevelId], references: [id], onDelete: SetNull)
   /// Links an auto-provisioned Elearn ADMIN back to the school admin account.
   schoolUserId     String?             @unique
   linkedFromSchool Boolean             @default(false)
@@ -49,6 +47,7 @@ model ElearnUser {
   lessons           Lesson[]             @relation("LessonAuthor")
   articles          Article[]
   attempts          PracticeAttempt[]
+  cbtSessions       CbtSession[]
   progress          LessonProgress[]
   bookmarks         Bookmark[]
   threads           QaThread[]
@@ -104,22 +103,6 @@ enum ContentStatus {
   ARCHIVED
 }
 
-model ClassLevel {
-  id        String   @id @default(uuid())
-  slug      String   @unique
-  name      String
-  level     String   @default("Senior")
-  order     Int      @default(0)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  students  ElearnUser[]
-  subjects  SubjectClassLevel[]
-  lessons   LessonClassLevel[]
-  videos    VideoClassLevel[]
-  questions QuestionClassLevel[]
-}
-
 model Subject {
   id          String        @id @default(uuid())
   slug        String        @unique
@@ -134,20 +117,10 @@ model Subject {
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
-  classLevels SubjectClassLevel[]
   lessons     Lesson[]
   videos      VideoLesson[]
   questions   Question[]
   threads     QaThread[]
-}
-
-model SubjectClassLevel {
-  subjectId    String
-  classLevelId String
-  subject      Subject    @relation(fields: [subjectId], references: [id], onDelete: Cascade)
-  classLevel   ClassLevel @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
-
-  @@id([subjectId, classLevelId])
 }
 
 model Lesson {
@@ -170,20 +143,10 @@ model Lesson {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
-  classLevels LessonClassLevel[]
   resources   LessonResource[]
   progress    LessonProgress[]
 
   @@index([subjectId, status])
-}
-
-model LessonClassLevel {
-  lessonId     String
-  classLevelId String
-  lesson       Lesson     @relation(fields: [lessonId], references: [id], onDelete: Cascade)
-  classLevel   ClassLevel @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
-
-  @@id([lessonId, classLevelId])
 }
 
 model LessonResource {
@@ -215,19 +178,9 @@ model VideoLesson {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
-  classLevels VideoClassLevel[]
   chapters    VideoChapter[]
 
   @@index([subjectId, status])
-}
-
-model VideoClassLevel {
-  videoId      String
-  classLevelId String
-  video        VideoLesson @relation(fields: [videoId], references: [id], onDelete: Cascade)
-  classLevel   ClassLevel  @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
-
-  @@id([videoId, classLevelId])
 }
 
 model VideoChapter {
@@ -239,12 +192,7 @@ model VideoChapter {
   order     Int         @default(0)
 }
 
-// ─── Assessments: unified question bank + practice sets + attempts ────────────
-
-enum QuestionKind {
-  PRACTICE
-  PAST
-}
+// ─── Assessments: exam hierarchy, question bank, CBT sessions, practice sets ──
 
 enum ExamBody {
   JAMB
@@ -260,53 +208,150 @@ enum Difficulty {
   HARD
 }
 
-model Question {
-  id          String        @id @default(uuid())
-  kind        QuestionKind  @default(PRACTICE)
-  subjectId   String
-  subject     Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
-  topic       String        @default("")
-  question    String
-  options     Json
-  answerIndex Int
-  explanation String        @default("")
-  difficulty  Difficulty    @default(MEDIUM)
-  examBody    ExamBody?
-  examYear    Int?
-  status      ContentStatus @default(PUBLISHED)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
-
-  classLevels   QuestionClassLevel[]
-  practiceLinks PracticeExamQuestion[]
-
-  @@index([subjectId, kind, status])
+enum QuestionType {
+  OBJECTIVE
+  THEORY
+  PRACTICAL
 }
 
-model QuestionClassLevel {
-  questionId   String
-  classLevelId String
-  question     Question   @relation(fields: [questionId], references: [id], onDelete: Cascade)
-  classLevel   ClassLevel @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
+enum CbtMode {
+  CUSTOM
+  PRESET
+}
 
-  @@id([questionId, classLevelId])
+enum CbtSessionStatus {
+  IN_PROGRESS
+  SUBMITTED
+  EXPIRED
+}
+
+/// Admin-managed examination bodies (JAMB, WAEC, NECO, GCE, BECE, ...).
+model ExamType {
+  id              String   @id @default(uuid())
+  slug            String   @unique
+  name            String
+  description     String   @default("")
+  icon            String   @default("graduation-cap")
+  order           Int      @default(0)
+  isActive        Boolean  @default(true)
+  showOnHome      Boolean  @default(true)
+  /// Standard simulator preset: subjectCount, mandatorySubjectSlugs, questionsPerSubject, durationMins, instructions.
+  simulatorConfig Json?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  years       ExamYear[]
+  questions   Question[]
+  cbtSessions CbtSession[]
+}
+
+/// Exam years shown under each exam type (admin-managed + auto-added by cron).
+model ExamYear {
+  id         String   @id @default(uuid())
+  examTypeId String
+  examType   ExamType @relation(fields: [examTypeId], references: [id], onDelete: Cascade)
+  year       Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  questions Question[]
+
+  @@unique([examTypeId, year])
+  @@index([examTypeId, year])
+}
+
+model Question {
+  id            String        @id @default(uuid())
+  examTypeId    String
+  examType      ExamType      @relation(fields: [examTypeId], references: [id], onDelete: Restrict)
+  examYearId    String
+  examYear      ExamYear      @relation(fields: [examYearId], references: [id], onDelete: Restrict)
+  subjectId     String
+  subject       Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  questionType  QuestionType  @default(OBJECTIVE)
+  topic         String        @default("")
+  question      String
+  options       Json          @default("[]")
+  answerIndex   Int?
+  modelAnswer   String        @default("")
+  explanation   String        @default("")
+  diagramUrl    String?
+  difficulty    Difficulty    @default(MEDIUM)
+  status        ContentStatus @default(PUBLISHED)
+  order         Int           @default(0)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  practiceLinks      PracticeExamQuestion[]
+  cbtSessionQuestions CbtSessionQuestion[]
+
+  @@index([subjectId, status])
+  @@index([examTypeId, examYearId, subjectId, status], map: "Question_scope_idx")
 }
 
 model PracticeExam {
-  id           String        @id @default(uuid())
-  title        String
-  body         ExamBody      @default(SCHOOL)
-  description  String        @default("")
-  durationMins Int           @default(10)
-  difficulty   Difficulty    @default(MEDIUM)
-  passMark     Int           @default(50)
-  status       ContentStatus @default(DRAFT)
-  attemptsCount Int          @default(0)
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
+  id            String        @id @default(uuid())
+  title         String
+  body          ExamBody      @default(SCHOOL)
+  description   String        @default("")
+  durationMins  Int           @default(10)
+  difficulty    Difficulty    @default(MEDIUM)
+  passMark      Int           @default(50)
+  status        ContentStatus @default(DRAFT)
+  attemptsCount Int           @default(0)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
 
   questions PracticeExamQuestion[]
   attempts  PracticeAttempt[]
+}
+
+/// Dynamic CBT simulator session (custom or standard exam preset).
+model CbtSession {
+  id            String           @id @default(uuid())
+  accessToken   String           @unique
+  userId        String?
+  user          ElearnUser?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  mode          CbtMode          @default(CUSTOM)
+  examTypeId    String
+  examType      ExamType         @relation(fields: [examTypeId], references: [id], onDelete: Restrict)
+  /// [{ subjectId, subjectSlug, subjectName, count }]
+  subjectSummary Json
+  /// Selected years, strategy, maxPerYear, difficulty, topic, etc.
+  config        Json
+  durationMins  Int
+  questionCount Int
+  status        CbtSessionStatus @default(IN_PROGRESS)
+  startedAt     DateTime         @default(now())
+  expiresAt     DateTime
+  submittedAt   DateTime?
+  score         Int              @default(0)
+  total         Int              @default(0)
+  percent       Int              @default(0)
+  timeSpentSec  Int              @default(0)
+  answers       Json             @default("{}")
+  xpEarned      Int              @default(0)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  questions CbtSessionQuestion[]
+
+  @@index([userId, status])
+  @@index([status, expiresAt])
+}
+
+model CbtSessionQuestion {
+  sessionId String
+  session   CbtSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId String
+  question  Question   @relation(fields: [questionId], references: [id], onDelete: Restrict)
+  order     Int        @default(0)
+  subjectId String
+  chosenOption Int?
+  flagged   Boolean    @default(false)
+
+  @@id([sessionId, questionId])
+  @@index([questionId])
 }
 
 model PracticeExamQuestion {

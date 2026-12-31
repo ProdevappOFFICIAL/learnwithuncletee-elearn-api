@@ -1,13 +1,11 @@
 import 'dotenv/config';
-import { PrismaClient, type Difficulty, type ExamBody } from '@prisma/client';
+import { PrismaClient, type Difficulty, type ExamBody, type QuestionType } from '@prisma/client';
 import {
   ARTICLES,
-  CLASSES,
   LEADERBOARD,
   LESSONS,
   PAST_QUESTIONS,
   PRACTICE_EXAMS,
-  PRACTICE_QUESTIONS,
   QA_THREADS,
   SUBJECTS,
   UPCOMING_EXAMS,
@@ -72,6 +70,165 @@ const EXAM_ICONS: Record<string, string> = {
   'waec-1': 'graduation-cap',
 };
 
+const EXAM_TYPE_SEED = [
+  {
+    slug: 'jamb',
+    name: 'JAMB',
+    description: 'Joint Admissions and Matriculation Board UTME practice.',
+    icon: 'graduation-cap',
+    order: 0,
+    simulatorConfig: {
+      subjectCount: 4,
+      mandatorySubjectSlugs: ['english-language'],
+      questionsPerSubject: 40,
+      durationMins: 120,
+      instructions:
+        'JAMB UTME CBT Instructions\n\n1. You must answer four subjects, including English Language.\n2. Each subject carries the same number of objective questions.\n3. Use the question palette to move between questions and flag questions for review.\n4. The timer runs continuously. Your answers are submitted automatically when time expires.\n5. Select the best option (A–D) for each question. There is no negative marking.',
+    },
+  },
+  {
+    slug: 'waec',
+    name: 'WAEC',
+    description: 'West African Senior School Certificate Examination practice.',
+    icon: 'award',
+    order: 1,
+    simulatorConfig: {
+      subjectCount: 4,
+      mandatorySubjectSlugs: [],
+      questionsPerSubject: 40,
+      durationMins: 120,
+      instructions:
+        'WAEC CBT Instructions\n\n1. Choose four subjects for this simulator session.\n2. Answer all objective questions in each subject.\n3. Objective questions are marked automatically. Theory and Practical questions are available in Past Questions for study and revision.\n4. The timer runs continuously and your answers are submitted automatically when time expires.\n5. Use the palette to flag questions you want to revisit before submitting.',
+    },
+  },
+  {
+    slug: 'neco',
+    name: 'NECO',
+    description: 'National Examinations Council practice.',
+    icon: 'award',
+    order: 2,
+    simulatorConfig: {
+      subjectCount: 4,
+      mandatorySubjectSlugs: [],
+      questionsPerSubject: 40,
+      durationMins: 120,
+      instructions:
+        'NECO CBT Instructions\n\n1. Choose four subjects for this simulator session.\n2. Answer all objective questions in each subject.\n3. Use the question palette to navigate and flag questions for review.\n4. The timer runs continuously. Your answers are submitted automatically when time expires.\n5. Select the best option (A–D) for each question.',
+    },
+  },
+  {
+    slug: 'gce',
+    name: 'GCE',
+    description: 'General Certificate of Education practice.',
+    icon: 'book-open',
+    order: 3,
+    showOnHome: true,
+    simulatorConfig: {
+      subjectCount: 4,
+      mandatorySubjectSlugs: [],
+      questionsPerSubject: 40,
+      durationMins: 120,
+      instructions:
+        'GCE CBT Instructions\n\n1. Choose four subjects for this simulator session.\n2. Answer all objective questions in each subject.\n3. The timer runs continuously and your answers are submitted automatically when time expires.',
+    },
+  },
+  {
+    slug: 'bece',
+    name: 'BECE',
+    description: 'Basic Education Certificate Examination practice.',
+    icon: 'book-open',
+    order: 4,
+    showOnHome: true,
+    simulatorConfig: {
+      subjectCount: 4,
+      mandatorySubjectSlugs: [],
+      questionsPerSubject: 40,
+      durationMins: 120,
+      instructions:
+        'BECE CBT Instructions\n\n1. Choose four subjects for this simulator session.\n2. Answer all objective questions in each subject.\n3. The timer runs continuously and your answers are submitted automatically when time expires.',
+    },
+  },
+];
+
+const SEED_YEARS = [2020, 2021, 2022, 2023, 2024, 2025, 2026];
+
+const EXTRA_QUESTIONS: Array<{
+  id: string;
+  examTypeSlug: string;
+  year: number;
+  subjectSlug: string;
+  questionType: QuestionType;
+  topic: string;
+  question: string;
+  options?: string[];
+  answerIndex?: number | null;
+  modelAnswer?: string;
+  explanation: string;
+  diagramUrl?: string | null;
+  difficulty?: Difficulty;
+}> = [
+  {
+    id: 'seed-waec-theory-1',
+    examTypeSlug: 'waec',
+    year: 2025,
+    subjectSlug: 'mathematics',
+    questionType: 'THEORY',
+    topic: 'Quadratic Equations',
+    question: 'Solve the quadratic equation 2x² − 5x − 3 = 0, showing all your working clearly.',
+    modelAnswer: '2x² − 6x + x − 3 = 0 → 2x(x − 3) + 1(x − 3) = 0 → (2x + 1)(x − 3) = 0, so x = 3 or x = −1/2.',
+    explanation: 'Factorise by splitting the middle term, then solve each factor equal to zero.',
+  },
+  {
+    id: 'seed-waec-theory-2',
+    examTypeSlug: 'waec',
+    year: 2024,
+    subjectSlug: 'english-language',
+    questionType: 'THEORY',
+    topic: 'Essay Writing',
+    question: 'Write a letter to your friend explaining why you prefer studying in a quiet environment.',
+    modelAnswer:
+      'A well-structured informal letter should include the writer’s address and date, salutation, a clear introduction, at least three developed paragraphs explaining the reasons, and a suitable closing with name.',
+    explanation: 'Mark for format, content, organisation and expression.',
+  },
+  {
+    id: 'seed-waec-practical-1',
+    examTypeSlug: 'waec',
+    year: 2025,
+    subjectSlug: 'chemistry',
+    questionType: 'PRACTICAL',
+    topic: 'Volumetric Analysis',
+    question:
+      'Describe how you would prepare 250 cm³ of a 0.1 mol dm⁻³ sodium chloride solution in the laboratory. Include the apparatus and precautions.',
+    modelAnswer:
+      'Calculate mass required: n = C × V = 0.1 × 0.25 = 0.025 mol; mass = 0.025 × 58.5 = 1.4625 g. Weigh accurately, dissolve in distilled water in a beaker, transfer to a 250 cm³ volumetric flask with rinsings, make up to the mark and shake thoroughly.',
+    explanation: 'Award marks for correct calculation, accurate weighing, quantitative transfer and making up to the mark.',
+  },
+  {
+    id: 'seed-jamb-maths-2026-1',
+    examTypeSlug: 'jamb',
+    year: 2026,
+    subjectSlug: 'mathematics',
+    questionType: 'OBJECTIVE',
+    topic: 'Indices',
+    question: 'Simplify (2³)² ÷ 2⁴.',
+    options: ['2', '4', '8', '16'],
+    answerIndex: 1,
+    explanation: '(2³)² = 2⁶. Then 2⁶ ÷ 2⁴ = 2² = 4.',
+  },
+  {
+    id: 'seed-jamb-english-2026-1',
+    examTypeSlug: 'jamb',
+    year: 2026,
+    subjectSlug: 'english-language',
+    questionType: 'OBJECTIVE',
+    topic: 'Synonyms',
+    question: 'Choose the option nearest in meaning to the underlined word: The chairman’s remark was candid.',
+    options: ['Harsh', 'Frank', 'Confusing', 'Brief'],
+    answerIndex: 1,
+    explanation: 'Candid means honest and direct, i.e. frank.',
+  },
+];
+
 const slugifyEmail = (value: string) =>
   value
     .toLowerCase()
@@ -79,24 +236,9 @@ const slugifyEmail = (value: string) =>
     .replace(/^\.+|\.+$/g, '');
 
 async function main() {
-  // 1. Classes
-  const classIdBySlug = new Map<string, string>();
-  for (const [index, cls] of CLASSES.entries()) {
-    const row = await prisma.classLevel.upsert({
-      where: { slug: cls.slug },
-      create: { slug: cls.slug, name: cls.name, level: cls.level, order: index },
-      update: { name: cls.name, level: cls.level, order: index },
-    });
-    classIdBySlug.set(cls.slug, row.id);
-  }
-
-  // 2. Subjects
+  // 1. Subjects (no secondary-school classes)
   const subjectIdBySlug = new Map<string, string>();
-  const subjectClassSlugs = new Map<string, string[]>();
   for (const [index, subject] of SUBJECTS.entries()) {
-    const classIds = subject.classSlugs
-      .map((slug: string) => classIdBySlug.get(slug))
-      .filter(Boolean) as string[];
     const row = await prisma.subject.upsert({
       where: { slug: subject.slug },
       create: {
@@ -108,7 +250,6 @@ async function main() {
         description: subject.description,
         order: index,
         status: 'PUBLISHED',
-        classLevels: { create: classIds.map((classLevelId) => ({ classLevelId })) },
       },
       update: {
         name: subject.name,
@@ -118,24 +259,56 @@ async function main() {
         description: subject.description,
         order: index,
         status: 'PUBLISHED',
-        classLevels: {
-          deleteMany: {},
-          create: classIds.map((classLevelId) => ({ classLevelId })),
-        },
       },
     });
     subjectIdBySlug.set(subject.slug, row.id);
-    subjectClassSlugs.set(subject.slug, subject.classSlugs);
+  }
+
+  // 2. Exam types + years
+  const examTypeIdBySlug = new Map<string, string>();
+  for (const type of EXAM_TYPE_SEED) {
+    const row = await prisma.examType.upsert({
+      where: { slug: type.slug },
+      create: {
+        slug: type.slug,
+        name: type.name,
+        description: type.description,
+        icon: type.icon,
+        order: type.order,
+        isActive: true,
+        showOnHome: type.showOnHome ?? true,
+        simulatorConfig: type.simulatorConfig,
+      },
+      update: {
+        name: type.name,
+        description: type.description,
+        icon: type.icon,
+        order: type.order,
+        isActive: true,
+        showOnHome: type.showOnHome ?? true,
+        simulatorConfig: type.simulatorConfig,
+      },
+    });
+    examTypeIdBySlug.set(type.slug, row.id);
+  }
+
+  const examYearIdByKey = new Map<string, string>();
+  for (const type of EXAM_TYPE_SEED) {
+    const examTypeId = examTypeIdBySlug.get(type.slug)!;
+    for (const year of SEED_YEARS) {
+      const row = await prisma.examYear.upsert({
+        where: { examTypeId_year: { examTypeId, year } },
+        create: { examTypeId, year },
+        update: {},
+      });
+      examYearIdByKey.set(`${type.slug}:${year}`, row.id);
+    }
   }
 
   // 3. Lessons
   for (const lesson of LESSONS) {
     const subjectId = subjectIdBySlug.get(lesson.subjectSlug);
     if (!subjectId) continue;
-    const classSlugs: string[] = lesson.classSlugs?.length
-      ? lesson.classSlugs
-      : [subjectClassSlugs.get(lesson.subjectSlug)?.[0]].filter(Boolean as any);
-    const classIds = classSlugs.map((slug) => classIdBySlug.get(slug)).filter(Boolean) as string[];
     const resources = (lesson.resources ?? []).map((resource: any, order: number) => ({
       label: String(resource.label ?? '').trim(),
       type: String(resource.type ?? 'note').toLowerCase(),
@@ -156,17 +329,8 @@ async function main() {
     };
     await prisma.lesson.upsert({
       where: { slug: lesson.slug },
-      create: {
-        slug: lesson.slug,
-        ...payload,
-        classLevels: { create: classIds.map((classLevelId) => ({ classLevelId })) },
-        resources: { create: resources },
-      },
-      update: {
-        ...payload,
-        classLevels: { deleteMany: {}, create: classIds.map((classLevelId) => ({ classLevelId })) },
-        resources: { deleteMany: {}, create: resources },
-      },
+      create: { slug: lesson.slug, ...payload, resources: { create: resources } },
+      update: { ...payload, resources: { deleteMany: {}, create: resources } },
     });
   }
 
@@ -174,9 +338,6 @@ async function main() {
   for (const [index, video] of VIDEOS.entries()) {
     const subjectId = subjectIdBySlug.get(video.subjectSlug);
     if (!subjectId) continue;
-    const classIds = (video.classSlugs ?? [])
-      .map((slug: string) => classIdBySlug.get(slug))
-      .filter(Boolean) as string[];
     const chapters = (video.chapters ?? []).map((chapter: any, order: number) => ({
       label: String(chapter.label ?? '').trim(),
       atSeconds: parseClock(chapter.at),
@@ -197,87 +358,108 @@ async function main() {
     };
     await prisma.videoLesson.upsert({
       where: { slug: video.slug },
-      create: {
-        slug: video.slug,
-        ...payload,
-        classLevels: { create: classIds.map((classLevelId) => ({ classLevelId })) },
-        chapters: { create: chapters },
-      },
-      update: {
-        ...payload,
-        classLevels: { deleteMany: {}, create: classIds.map((classLevelId) => ({ classLevelId })) },
-        chapters: { deleteMany: {}, create: chapters },
-      },
+      create: { slug: video.slug, ...payload, chapters: { create: chapters } },
+      update: { ...payload, chapters: { deleteMany: {}, create: chapters } },
     });
   }
 
-  // 5. Questions (practice bank + past questions)
-  for (const q of PRACTICE_QUESTIONS) {
-    const subjectId = subjectIdBySlug.get(q.subjectSlug);
-    if (!subjectId) continue;
-    const classIds = (subjectClassSlugs.get(q.subjectSlug) ?? [])
-      .map((slug) => classIdBySlug.get(slug))
-      .filter(Boolean) as string[];
-    const payload = {
-      kind: 'PRACTICE' as const,
-      subjectId,
-      topic: q.topic ?? '',
-      question: q.question,
-      options: q.options,
-      answerIndex: Number(q.answer) || 0,
-      explanation: q.explanation ?? '',
-      difficulty: 'MEDIUM' as Difficulty,
-      status: 'PUBLISHED' as const,
-    };
-    await prisma.question.upsert({
-      where: { id: q.id },
-      create: {
-        id: q.id,
-        ...payload,
-        classLevels: { create: classIds.map((classLevelId) => ({ classLevelId })) },
-      },
-      update: {
-        ...payload,
-        classLevels: { deleteMany: {}, create: classIds.map((classLevelId) => ({ classLevelId })) },
-      },
-    });
-  }
+  // 5. Exam questions (existing past questions mapped to exam type/year + extra seed items)
+  const seededQuestionIds: string[] = [];
   for (const q of PAST_QUESTIONS) {
+    const examTypeSlug = String(q.examBody ?? '').toLowerCase();
+    const year = Number(q.year) || 2025;
+    let examTypeId = examTypeIdBySlug.get(examTypeSlug);
+    let examYearId = examYearIdByKey.get(`${examTypeSlug}:${year}`);
+    if (!examTypeId) {
+      examTypeId = await prisma.examType.upsert({
+        where: { slug: examTypeSlug || 'waec' },
+        create: {
+          slug: examTypeSlug || 'waec',
+          name: String(q.examBody ?? 'WAEC'),
+          order: 10,
+          isActive: true,
+          showOnHome: true,
+        },
+        update: {},
+      }).then((row) => row.id);
+    }
+    if (!examTypeId) continue;
+    if (!examYearId) {
+      const examYear = await prisma.examYear.upsert({
+        where: { examTypeId_year: { examTypeId, year } },
+        create: { examTypeId, year },
+        update: {},
+      });
+      examYearId = examYear.id;
+      examYearIdByKey.set(`${examTypeSlug}:${year}`, examYearId);
+    }
     const subjectId = subjectIdBySlug.get(q.subjectSlug);
-    if (!subjectId) continue;
-    const classIds = (subjectClassSlugs.get(q.subjectSlug) ?? [])
-      .map((slug) => classIdBySlug.get(slug))
-      .filter(Boolean) as string[];
+    if (!subjectId || !examYearId) continue;
     const payload = {
-      kind: 'PAST' as const,
+      examTypeId,
+      examYearId,
       subjectId,
+      questionType: 'OBJECTIVE' as QuestionType,
       topic: q.topic ?? '',
       question: q.question,
       options: q.options,
       answerIndex: Number(q.answer) || 0,
+      modelAnswer: '',
       explanation: q.explanation ?? '',
+      diagramUrl: null,
       difficulty: 'MEDIUM' as Difficulty,
-      examBody: enumBody(q.examBody),
-      examYear: Number(q.year) || new Date().getFullYear(),
       status: 'PUBLISHED' as const,
+      order: 0,
     };
     await prisma.question.upsert({
       where: { id: q.id },
-      create: {
-        id: q.id,
-        ...payload,
-        classLevels: { create: classIds.map((classLevelId) => ({ classLevelId })) },
-      },
-      update: {
-        ...payload,
-        classLevels: { deleteMany: {}, create: classIds.map((classLevelId) => ({ classLevelId })) },
-      },
+      create: { id: q.id, ...payload },
+      update: payload,
     });
+    seededQuestionIds.push(q.id);
+  }
+  for (const q of EXTRA_QUESTIONS) {
+    const examTypeId = examTypeIdBySlug.get(q.examTypeSlug);
+    const subjectId = subjectIdBySlug.get(q.subjectSlug);
+    if (!examTypeId || !subjectId) continue;
+    const examYear = await prisma.examYear.upsert({
+      where: { examTypeId_year: { examTypeId, year: q.year } },
+      create: { examTypeId, year: q.year },
+      update: {},
+    });
+    const isObjective = q.questionType === 'OBJECTIVE';
+    const payload = {
+      examTypeId,
+      examYearId: examYear.id,
+      subjectId,
+      questionType: q.questionType,
+      topic: q.topic,
+      question: q.question,
+      options: isObjective ? q.options ?? [] : [],
+      answerIndex: isObjective ? Number(q.answerIndex ?? 0) : null,
+      modelAnswer: isObjective ? '' : q.modelAnswer ?? '',
+      explanation: q.explanation,
+      diagramUrl: q.diagramUrl ?? null,
+      difficulty: q.difficulty ?? ('MEDIUM' as Difficulty),
+      status: 'PUBLISHED' as const,
+      order: 0,
+    };
+    await prisma.question.upsert({
+      where: { id: q.id },
+      create: { id: q.id, ...payload },
+      update: payload,
+    });
+    seededQuestionIds.push(q.id);
   }
 
-  // 6. Practice sets (CBT)
+  // 6. Legacy practice sets (kept working with whatever seeded questions exist)
   for (const exam of PRACTICE_EXAMS) {
-    const questionIds: string[] = exam.questionIds ?? [];
+    const existingCount = await prisma.question.count({ where: { id: { in: exam.questionIds ?? [] } } });
+    if (existingCount === 0) continue;
+    const questionIds: string[] = (exam.questionIds ?? []).filter((id: string) =>
+      seededQuestionIds.includes(id),
+    );
+    if (questionIds.length === 0) continue;
     const payload = {
       title: exam.title,
       body: enumBody(exam.body),
@@ -312,7 +494,9 @@ async function main() {
     const payload = {
       title: thread.title,
       body: thread.body,
-      category: (thread.category === 'School-based' ? 'SCHOOL_BASED' : 'ACADEMIC') as 'SCHOOL_BASED' | 'ACADEMIC',
+      category: (thread.category === 'School-based' ? 'SCHOOL_BASED' : 'ACADEMIC') as
+        | 'SCHOOL_BASED'
+        | 'ACADEMIC',
       subjectId: subjectIdBySlug.get(thread.subjectSlug) ?? null,
       authorName: thread.author,
       authorRole: thread.authorRole,
@@ -370,11 +554,10 @@ async function main() {
   }
 
   // 10. Demo learners + attempts so the leaderboard is real (no login password).
-  const demoExam = await prisma.practiceExam.findUnique({ where: { id: 'waec-maths-drill' } });
+  const demoExam = await prisma.practiceExam.findFirst({ where: { status: 'PUBLISHED' } });
   if (demoExam) {
     for (const [index, entry] of LEADERBOARD.entries()) {
       const email = `${slugifyEmail(entry.name)}@students.elearn.local`;
-      const classLevel = CLASSES.find((cls) => String(entry.className).startsWith(cls.name));
       const user = await prisma.elearnUser.upsert({
         where: { email },
         create: {
@@ -385,13 +568,11 @@ async function main() {
           role: 'STUDENT',
           status: 'ACTIVE',
           linkedFromSchool: false,
-          classLevelId: classLevel ? classIdBySlug.get(classLevel.slug) ?? null : null,
         },
         update: {
           name: entry.name,
           role: 'STUDENT',
           status: 'ACTIVE',
-          classLevelId: classLevel ? classIdBySlug.get(classLevel.slug) ?? null : null,
         },
       });
       const cbtCount = Math.max(1, Number(entry.cbtCount) || 1);
@@ -421,18 +602,20 @@ async function main() {
     }
   }
 
-  const [subjects, lessons, videos, questions, exams, threads, articles, users] = await Promise.all([
-    prisma.subject.count(),
-    prisma.lesson.count(),
-    prisma.videoLesson.count(),
-    prisma.question.count(),
-    prisma.practiceExam.count(),
-    prisma.qaThread.count(),
-    prisma.article.count(),
-    prisma.elearnUser.count(),
-  ]);
+  const [subjects, lessons, videos, questions, exams, threads, articles, users, examTypes] =
+    await Promise.all([
+      prisma.subject.count(),
+      prisma.lesson.count(),
+      prisma.videoLesson.count(),
+      prisma.question.count(),
+      prisma.practiceExam.count(),
+      prisma.qaThread.count(),
+      prisma.article.count(),
+      prisma.elearnUser.count(),
+      prisma.examType.count(),
+    ]);
   console.log(
-    `Elearn seed complete: ${subjects} subjects, ${lessons} lessons, ${videos} videos, ${questions} questions, ${exams} practice sets, ${threads} Q&A threads, ${articles} articles, ${users} demo learners.`,
+    `Elearn seed complete: ${examTypes} exam types, ${subjects} subjects, ${lessons} lessons, ${videos} videos, ${questions} questions, ${exams} practice sets, ${threads} Q&A threads, ${articles} articles, ${users} demo learners.`,
   );
 }
 

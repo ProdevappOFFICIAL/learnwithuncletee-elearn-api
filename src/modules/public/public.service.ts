@@ -1,8 +1,10 @@
 import { prisma } from '../../lib/prisma';
 import {
+  enumQuestionType,
   serializeArticle,
-  serializeClass,
   serializeExam,
+  serializeExamType,
+  serializeExamYear,
   serializeLesson,
   serializePastQuestion,
   serializeQuestion,
@@ -13,18 +15,16 @@ import {
 } from '../../utils/serializers';
 import { computeLeaderboard } from '../community/community.service';
 
-const subjectInclude = { classLevels: { include: { classLevel: true } } } as const;
+const subjectInclude = {} as const;
 const lessonInclude = {
   subject: true,
-  classLevels: { include: { classLevel: true } },
   resources: { orderBy: { order: 'asc' as const } },
 } as const;
 const videoInclude = {
   subject: true,
-  classLevels: { include: { classLevel: true } },
   chapters: { orderBy: { order: 'asc' as const } },
 } as const;
-const questionInclude = { subject: true, classLevels: { include: { classLevel: true } } } as const;
+const questionInclude = { subject: true, examType: true, examYear: true } as const;
 const examInclude = {
   questions: {
     orderBy: { order: 'asc' as const },
@@ -35,16 +35,30 @@ const threadInclude = {
   subject: true,
   answers: { orderBy: { createdAt: 'asc' as const } },
 } as const;
+const examTypeInclude = {
+  years: {
+    orderBy: { year: 'asc' as const },
+    include: { _count: { select: { questions: true } } },
+  },
+  _count: { select: { questions: true } },
+} as const;
 
-const publicLeaderboard = async (classSlug?: string | null) => {
-  const rows = await computeLeaderboard(classSlug);
+const publicLeaderboard = async () => {
+  const rows = await computeLeaderboard();
   return rows.map(({ userId: _userId, ...entry }) => entry);
 };
+
+const subjectWithCounts = (subject: any) => ({
+  ...serializeSubject(subject),
+  lessonCount: subject._count?.lessons ?? undefined,
+  videoCount: subject._count?.videos ?? undefined,
+  questionCount: subject._count?.questions ?? undefined,
+});
 
 export const PublicService = {
   async home() {
     const [
-      classes,
+      examTypes,
       subjects,
       lessons,
       videos,
@@ -58,25 +72,56 @@ export const PublicService = {
       examCount,
       threadCount,
       articleCount,
+      questionCount,
     ] = await Promise.all([
-      prisma.classLevel.findMany({ orderBy: [{ order: 'asc' }, { name: 'asc' }] }),
-      prisma.subject.findMany({ where: { status: 'PUBLISHED' }, include: subjectInclude, orderBy: [{ order: 'asc' }, { name: 'asc' }], take: 12 }),
-      prisma.lesson.findMany({ where: { status: 'PUBLISHED' }, include: lessonInclude, orderBy: { createdAt: 'asc' }, take: 4 }),
-      prisma.videoLesson.findMany({ where: { status: 'PUBLISHED' }, include: videoInclude, orderBy: [{ order: 'asc' }, { createdAt: 'asc' }], take: 2 }),
-      prisma.practiceExam.findMany({ where: { status: 'PUBLISHED' }, include: examInclude, orderBy: { createdAt: 'asc' }, take: 2 }),
+      prisma.examType.findMany({
+        where: { isActive: true },
+        include: examTypeInclude,
+        orderBy: [{ order: 'asc' }, { name: 'asc' }],
+      }),
+      prisma.subject.findMany({
+        where: { status: 'PUBLISHED' },
+        include: subjectInclude,
+        orderBy: [{ order: 'asc' }, { name: 'asc' }],
+        take: 12,
+      }),
+      prisma.lesson.findMany({
+        where: { status: 'PUBLISHED' },
+        include: lessonInclude,
+        orderBy: { createdAt: 'asc' },
+        take: 4,
+      }),
+      prisma.videoLesson.findMany({
+        where: { status: 'PUBLISHED' },
+        include: videoInclude,
+        orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+        take: 2,
+      }),
+      prisma.practiceExam.findMany({
+        where: { status: 'PUBLISHED' },
+        include: examInclude,
+        orderBy: { createdAt: 'asc' },
+        take: 2,
+      }),
       prisma.upcomingExam.findMany({ orderBy: [{ order: 'asc' }, { createdAt: 'asc' }], take: 4 }),
-      prisma.qaThread.findMany({ where: { status: { not: 'HIDDEN' } }, include: threadInclude, orderBy: { createdAt: 'desc' }, take: 3 }),
-      publicLeaderboard(null),
+      prisma.qaThread.findMany({
+        where: { status: { not: 'HIDDEN' } },
+        include: threadInclude,
+        orderBy: { createdAt: 'desc' },
+        take: 3,
+      }),
+      publicLeaderboard(),
       prisma.article.findMany({ where: { status: 'PUBLISHED' }, orderBy: { publishedAt: 'desc' }, take: 3 }),
       prisma.lesson.count({ where: { status: 'PUBLISHED' } }),
       prisma.videoLesson.count({ where: { status: 'PUBLISHED' } }),
       prisma.practiceExam.count({ where: { status: 'PUBLISHED' } }),
       prisma.qaThread.count({ where: { status: { not: 'HIDDEN' } } }),
       prisma.article.count({ where: { status: 'PUBLISHED' } }),
+      prisma.question.count({ where: { status: 'PUBLISHED' } }),
     ]);
     return {
-      classes: classes.map(serializeClass),
-      subjects: subjects.map(serializeSubject),
+      examTypes: examTypes.map(serializeExamType),
+      subjects: subjects.map((subject) => subjectWithCounts(subject)),
       lessons: lessons.map((lesson) => serializeLesson(lesson, { includeContent: false })),
       videos: videos.map(serializeVideo),
       practiceExams: exams.map((exam) => serializeExam(exam)),
@@ -89,6 +134,7 @@ export const PublicService = {
         lessons: lessonCount,
         videos: videoCount,
         practiceSets: examCount,
+        questions: questionCount,
         threads: threadCount,
         articles: articleCount,
       },
@@ -96,20 +142,28 @@ export const PublicService = {
   },
 
   async bootstrap() {
-    const [classes, subjects, upcoming, lessons, videos, practiceSets, pastQuestions, threads, articles] =
+    const [examTypes, subjects, upcoming, lessons, videos, practiceSets, questions, threads, articles] =
       await Promise.all([
-        prisma.classLevel.findMany({ orderBy: [{ order: 'asc' }, { name: 'asc' }] }),
-        prisma.subject.findMany({ where: { status: 'PUBLISHED' }, include: subjectInclude, orderBy: [{ order: 'asc' }, { name: 'asc' }] }),
+        prisma.examType.findMany({
+          where: { isActive: true },
+          include: examTypeInclude,
+          orderBy: [{ order: 'asc' }, { name: 'asc' }],
+        }),
+        prisma.subject.findMany({
+          where: { status: 'PUBLISHED' },
+          include: subjectInclude,
+          orderBy: [{ order: 'asc' }, { name: 'asc' }],
+        }),
         prisma.upcomingExam.findMany({ orderBy: [{ order: 'asc' }, { createdAt: 'asc' }] }),
         prisma.lesson.count({ where: { status: 'PUBLISHED' } }),
         prisma.videoLesson.count({ where: { status: 'PUBLISHED' } }),
         prisma.practiceExam.count({ where: { status: 'PUBLISHED' } }),
-        prisma.question.count({ where: { status: 'PUBLISHED', kind: 'PAST' } }),
+        prisma.question.count({ where: { status: 'PUBLISHED' } }),
         prisma.qaThread.count({ where: { status: { not: 'HIDDEN' } } }),
         prisma.article.count({ where: { status: 'PUBLISHED' } }),
       ]);
     return {
-      classes: classes.map(serializeClass),
+      examTypes: examTypes.map(serializeExamType),
       subjects: subjects.map(serializeSubject),
       upcomingExams: upcoming.map(serializeUpcomingExam),
       counts: {
@@ -117,7 +171,8 @@ export const PublicService = {
         lessons,
         videos,
         practiceSets,
-        pastQuestions,
+        questions,
+        pastQuestions: questions,
         threads,
         articles,
       },
@@ -127,10 +182,12 @@ export const PublicService = {
   async listSubjects() {
     const rows = await prisma.subject.findMany({
       where: { status: 'PUBLISHED' },
-      include: subjectInclude,
+      include: {
+        _count: { select: { lessons: true, videos: true, questions: true } },
+      },
       orderBy: [{ order: 'asc' }, { name: 'asc' }],
     });
-    return rows.map(serializeSubject);
+    return rows.map(subjectWithCounts);
   },
 
   async subjectDetail(slug: string) {
@@ -143,14 +200,14 @@ export const PublicService = {
       prisma.lesson.findMany({
         where: { subjectId: subject.id, status: 'PUBLISHED' },
         include: lessonInclude,
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ unit: 'asc' }, { createdAt: 'asc' }],
       }),
       prisma.videoLesson.findMany({
         where: { subjectId: subject.id, status: 'PUBLISHED' },
         include: videoInclude,
         orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
       }),
-      prisma.question.count({ where: { subjectId: subject.id, status: 'PUBLISHED', kind: 'PAST' } }),
+      prisma.question.count({ where: { subjectId: subject.id, status: 'PUBLISHED' } }),
     ]);
     return {
       subject: serializeSubject(subject),
@@ -160,14 +217,37 @@ export const PublicService = {
     };
   },
 
+  async listExamTypes(query: any = {}) {
+    const where: any = { isActive: true };
+    if (String(query.home ?? '') === '1' || String(query.home) === 'true') where.showOnHome = true;
+    const rows = await prisma.examType.findMany({
+      where,
+      include: examTypeInclude,
+      orderBy: [{ order: 'asc' }, { name: 'asc' }],
+    });
+    return rows.map(serializeExamType);
+  },
+
+  async listExamYears(examTypeSlug: string) {
+    const examType = await prisma.examType.findFirst({
+      where: { slug: examTypeSlug, isActive: true },
+    });
+    if (!examType) throw { status: 404, message: 'Exam type not found.' };
+    const rows = await prisma.examYear.findMany({
+      where: { examTypeId: examType.id },
+      include: { _count: { select: { questions: true } } },
+      orderBy: { year: 'asc' },
+    });
+    return rows.map(serializeExamYear);
+  },
+
   async listLessons(query: any = {}) {
     const where: any = { status: 'PUBLISHED' };
     if (query.subject) where.subject = { slug: String(query.subject) };
-    if (query.classSlug) where.classLevels = { some: { classLevel: { slug: String(query.classSlug) } } };
     const rows = await prisma.lesson.findMany({
       where,
       include: lessonInclude,
-      orderBy: { createdAt: 'asc' },
+      orderBy: [{ unit: 'asc' }, { createdAt: 'asc' }],
     });
     return rows.map((lesson) => serializeLesson(lesson, { includeContent: false }));
   },
@@ -196,7 +276,6 @@ export const PublicService = {
   async listVideos(query: any = {}) {
     const where: any = { status: 'PUBLISHED' };
     if (query.subject) where.subject = { slug: String(query.subject) };
-    if (query.classSlug) where.classLevels = { some: { classLevel: { slug: String(query.classSlug) } } };
     const rows = await prisma.videoLesson.findMany({
       where,
       include: videoInclude,
@@ -243,24 +322,87 @@ export const PublicService = {
     return serializeExam(exam, { includeQuestions: true, includeAnswers: false });
   },
 
+  /** Subject study route: /study/:subjectSlug/past-questions (paginated, earliest year first). */
   async listPastQuestions(query: any = {}) {
-    const where: any = { status: 'PUBLISHED', kind: 'PAST' };
-    if (query.subject) where.subject = { slug: String(query.subject) };
-    if (query.examBody) {
-      const raw = String(query.examBody).trim().toUpperCase();
-      if (['JAMB', 'WAEC', 'NECO', 'BECE'].includes(raw)) where.examBody = raw;
+    const subjectSlug = String(query.subject ?? query.subjectSlug ?? '').trim();
+    const examTypeSlug = String(query.examType ?? query.examTypeSlug ?? '').trim();
+    const yearRaw = String(query.year ?? '').trim();
+    const questionTypeRaw = String(query.questionType ?? query.type ?? '').trim().toUpperCase();
+    const topic = String(query.topic ?? '').trim();
+    const q = String(query.q ?? '').trim();
+    const page = Math.max(1, Math.floor(Number(query.page) || 1));
+    const limit = Math.min(50, Math.max(1, Math.floor(Number(query.limit) || 10)));
+
+    let subjectId: string | undefined;
+    if (subjectSlug) {
+      const subject = await prisma.subject.findFirst({ where: { slug: subjectSlug, status: 'PUBLISHED' } });
+      if (!subject) throw { status: 404, message: 'Subject not found.' };
+      subjectId = subject.id;
     }
-    if (query.year) where.examYear = Number(query.year) || undefined;
-    const rows = await prisma.question.findMany({
-      where,
-      include: questionInclude,
-      orderBy: [{ examYear: 'desc' }, { createdAt: 'desc' }],
-    });
-    return rows.map(serializePastQuestion);
+    let examTypeId: string | undefined;
+    if (examTypeSlug) {
+      const examType = await prisma.examType.findFirst({ where: { slug: examTypeSlug, isActive: true } });
+      if (!examType) throw { status: 404, message: 'Exam type not found.' };
+      examTypeId = examType.id;
+    }
+
+    const where: any = { status: 'PUBLISHED' };
+    if (subjectId) where.subjectId = subjectId;
+    if (examTypeId) where.examTypeId = examTypeId;
+    if (yearRaw) {
+      const year = Number(yearRaw);
+      if (Number.isInteger(year)) where.examYear = { year };
+    }
+    if (['OBJECTIVE', 'THEORY', 'PRACTICAL'].includes(questionTypeRaw)) {
+      where.questionType = enumQuestionType(questionTypeRaw);
+    }
+    if (topic) where.topic = { contains: topic, mode: 'insensitive' };
+    if (q) {
+      where.OR = [
+        { question: { contains: q, mode: 'insensitive' } },
+        { topic: { contains: q, mode: 'insensitive' } },
+        { explanation: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
+    const [total, rows, examTypes, topicRows] = await Promise.all([
+      prisma.question.count({ where }),
+      prisma.question.findMany({
+        where,
+        include: questionInclude,
+        orderBy: [{ examYear: { year: 'asc' } }, { order: 'asc' }, { createdAt: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.examType.findMany({
+        where: { isActive: true },
+        include: examTypeInclude,
+        orderBy: [{ order: 'asc' }, { name: 'asc' }],
+      }),
+      prisma.question.findMany({
+        where: {
+          status: 'PUBLISHED',
+          ...(subjectId ? { subjectId } : {}),
+          ...(examTypeId ? { examTypeId } : {}),
+        },
+        select: { topic: true },
+        distinct: ['topic'],
+        orderBy: { topic: 'asc' },
+      }),
+    ]);
+    const pages = Math.max(1, Math.ceil(total / limit));
+    return {
+      items: rows.map(serializePastQuestion),
+      meta: { total, page, limit, pages },
+      facets: {
+        examTypes: examTypes.map(serializeExamType),
+        topics: topicRows.map((row) => row.topic).filter(Boolean),
+      },
+    };
   },
 
-  async leaderboard(query: any = {}) {
-    return publicLeaderboard(query.classSlug ? String(query.classSlug) : null);
+  async leaderboard() {
+    return publicLeaderboard();
   },
 
   async listNews() {
@@ -299,9 +441,10 @@ export const PublicService = {
         take: 12,
       }),
       prisma.question.findMany({
-        where: { status: 'PUBLISHED', kind: 'PAST', OR: [{ question: contains }, { topic: contains }, { explanation: contains }] },
+        where: { status: 'PUBLISHED', OR: [{ question: contains }, { topic: contains }, { explanation: contains }] },
         include: questionInclude,
         take: 12,
+        orderBy: [{ examYear: { year: 'desc' } }, { order: 'asc' }],
       }),
       prisma.qaThread.findMany({
         where: {
@@ -329,7 +472,7 @@ export const PublicService = {
 
   async aiQuiz() {
     const rows = await prisma.question.findMany({
-      where: { status: 'PUBLISHED' },
+      where: { status: 'PUBLISHED', questionType: 'OBJECTIVE' },
       include: questionInclude,
       take: 120,
     });

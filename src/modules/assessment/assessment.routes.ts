@@ -1,6 +1,13 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requirePermission } from '../../middleware/rbac.middleware';
-import { PracticeAdminService, QuestionsService } from './assessment.service';
+import {
+  CbtService,
+  CronService,
+  ExamTypesService,
+  ExamYearsService,
+  PracticeAdminService,
+  QuestionsService,
+} from './assessment.service';
 
 const router = Router();
 
@@ -9,7 +16,102 @@ const wrap = (handler: Handler) => (req: Request, res: Response, next: NextFunct
   handler(req, res, next).catch(next);
 };
 
-// ── Question bank (practice + past questions) ──────────────────────────────────
+// ── Exam types & exam years ─────────────────────────────────────────────────────
+router.get(
+  '/exam-types',
+  requirePermission('assessments.questions'),
+  wrap(async (_req, res) => {
+    res.json({ success: true, data: await ExamTypesService.list() });
+  }),
+);
+router.get(
+  '/exam-types/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await ExamTypesService.get(String(req.params.id)) });
+  }),
+);
+router.post(
+  '/exam-types',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.status(201).json({
+      success: true,
+      message: 'Exam type created.',
+      data: await ExamTypesService.create(req.body ?? {}),
+    });
+  }),
+);
+router.patch(
+  '/exam-types/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      message: 'Exam type updated.',
+      data: await ExamTypesService.update(String(req.params.id), req.body ?? {}),
+    });
+  }),
+);
+router.delete(
+  '/exam-types/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      message: 'Exam type deleted.',
+      data: await ExamTypesService.remove(String(req.params.id)),
+    });
+  }),
+);
+
+router.get(
+  '/exam-types/:id/years',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await ExamYearsService.list(String(req.params.id)) });
+  }),
+);
+router.post(
+  '/exam-types/:id/years',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.status(201).json({
+      success: true,
+      message: 'Exam year(s) added.',
+      data: await ExamYearsService.add(String(req.params.id), req.body ?? {}),
+    });
+  }),
+);
+router.delete(
+  '/exam-years/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, message: 'Exam year deleted.', data: await ExamYearsService.remove(String(req.params.id)) });
+  }),
+);
+router.post(
+  '/exam-years/sync-current',
+  requirePermission('assessments.questions'),
+  wrap(async (_req, res) => {
+    res.json({
+      success: true,
+      message: 'Current exam year synced for active exam types.',
+      data: await CronService.ensureCurrentExamYear(),
+    });
+  }),
+);
+
+// ── Question bank hierarchy helpers ────────────────────────────────────────────
+router.get(
+  '/question-bank/subjects',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await QuestionsService.bankSubjects(req.query) });
+  }),
+);
+
+// ── Questions ──────────────────────────────────────────────────────────────────
 router.get(
   '/questions',
   requirePermission('assessments.questions'),
@@ -54,7 +156,7 @@ router.delete(
   }),
 );
 
-// ── Practice sets (CBT) ────────────────────────────────────────────────────────
+// ── Practice sets (legacy curated CBT) ─────────────────────────────────────────
 router.get(
   '/practice-sets',
   requirePermission('assessments.practice'),
@@ -115,4 +217,5 @@ router.get(
   }),
 );
 
+export { CbtService };
 export default router;

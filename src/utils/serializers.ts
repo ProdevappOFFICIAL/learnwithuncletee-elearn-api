@@ -75,6 +75,20 @@ export const enumDifficulty = (value: unknown): 'EASY' | 'MEDIUM' | 'HARD' => {
   return 'MEDIUM';
 };
 
+export const displayQuestionType = (value?: string | null): 'Objective' | 'Theory' | 'Practical' => {
+  const raw = String(value ?? '').trim().toUpperCase();
+  if (raw === 'THEORY') return 'Theory';
+  if (raw === 'PRACTICAL') return 'Practical';
+  return 'Objective';
+};
+
+export const enumQuestionType = (value: unknown): 'OBJECTIVE' | 'THEORY' | 'PRACTICAL' => {
+  const raw = String(value ?? '').trim().toUpperCase();
+  if (raw === 'THEORY') return 'THEORY';
+  if (raw === 'PRACTICAL') return 'PRACTICAL';
+  return 'OBJECTIVE';
+};
+
 const TONES = [
   'from-amber-400 to-orange-600',
   'from-emerald-400 to-teal-600',
@@ -107,8 +121,6 @@ export const serializeUser = (user: any, permissions?: string[]) => {
     role: user.role,
     status: user.status,
     avatarUrl: user.avatarUrl ?? null,
-    classSlug: user.classLevel?.slug ?? null,
-    className: user.classLevel?.name ?? null,
     linkedFromSchool: Boolean(user.linkedFromSchool),
     hasPassword: Boolean(user.passwordHash),
     lastLoginAt: user.lastLoginAt ?? null,
@@ -121,14 +133,6 @@ export const serializeUser = (user: any, permissions?: string[]) => {
 
 // ─── Curriculum ────────────────────────────────────────────────────────────────
 
-export const serializeClass = (row: any) => ({
-  id: row.id,
-  slug: row.slug,
-  name: row.name,
-  level: row.level,
-  order: row.order,
-});
-
 export const serializeSubject = (subject: any) => ({
   id: subject.id,
   slug: subject.slug,
@@ -138,7 +142,6 @@ export const serializeSubject = (subject: any) => ({
   description: subject.description,
   order: subject.order,
   status: subject.status,
-  classSlugs: (subject.classLevels ?? []).map((link: any) => link.classLevel.slug),
 });
 
 export const serializeLesson = (lesson: any, opts: { includeContent?: boolean } = {}) => ({
@@ -148,7 +151,6 @@ export const serializeLesson = (lesson: any, opts: { includeContent?: boolean } 
   subjectSlug: lesson.subject?.slug ?? '',
   subjectName: lesson.subject?.name ?? '',
   subjectIcon: lesson.subject?.icon ?? 'book-open',
-  classSlugs: (lesson.classLevels ?? []).map((link: any) => link.classLevel.slug),
   title: lesson.title,
   summary: lesson.summary ?? '',
   unit: lesson.unit ?? '',
@@ -181,7 +183,6 @@ export const serializeVideo = (video: any) => ({
   icon: video.icon ?? 'video',
   gradient: video.gradient,
   status: video.status,
-  classSlugs: (video.classLevels ?? []).map((link: any) => link.classLevel.slug),
   chapters: (video.chapters ?? [])
     .slice()
     .sort((a: any, b: any) => a.order - b.order || a.atSeconds - b.atSeconds)
@@ -195,48 +196,95 @@ export const serializeVideo = (video: any) => ({
   updatedAt: video.updatedAt,
 });
 
-// ─── Assessment ────────────────────────────────────────────────────────────────
+// ─── Exam hierarchy & assessment ───────────────────────────────────────────────
+
+export const serializeExamYear = (year: any) => ({
+  id: year.id,
+  examTypeId: year.examTypeId,
+  year: year.year,
+  questionCount: year._count?.questions ?? year.questionCount,
+  createdAt: year.createdAt,
+  updatedAt: year.updatedAt,
+});
+
+export const serializeExamType = (type: any) => ({
+  id: type.id,
+  slug: type.slug,
+  name: type.name,
+  description: type.description ?? '',
+  icon: type.icon ?? 'graduation-cap',
+  order: type.order ?? 0,
+  isActive: Boolean(type.isActive),
+  showOnHome: Boolean(type.showOnHome),
+  simulatorConfig: type.simulatorConfig ?? null,
+  yearCount: type._count?.years ?? type.years?.length ?? 0,
+  questionCount: type._count?.questions ?? type.questionCount,
+  years: Array.isArray(type.years)
+    ? type.years
+        .slice()
+        .sort((a: any, b: any) => a.year - b.year)
+        .map(serializeExamYear)
+    : undefined,
+  createdAt: type.createdAt,
+  updatedAt: type.updatedAt,
+});
 
 export const serializeQuestion = (question: any, opts: { includeAnswer?: boolean } = {}) => {
   const options = Array.isArray(question.options) ? question.options.map(String) : [];
   const base: Record<string, any> = {
     id: question.id,
-    kind: question.kind,
+    examTypeId: question.examTypeId,
+    examTypeSlug: question.examType?.slug ?? '',
+    examTypeName: question.examType?.name ?? '',
+    examYearId: question.examYearId,
+    examYear: question.examYear?.year ?? null,
+    year: question.examYear?.year ?? null,
     subjectId: question.subjectId,
     subjectSlug: question.subject?.slug ?? '',
     subjectName: question.subject?.name ?? '',
     subjectIcon: question.subject?.icon ?? 'book-open',
-    classSlugs: (question.classLevels ?? []).map((link: any) => link.classLevel.slug),
+    questionType: displayQuestionType(question.questionType),
     topic: question.topic ?? '',
     question: question.question,
     options,
+    diagramUrl: question.diagramUrl ?? null,
     difficulty: displayDifficulty(question.difficulty),
-    examBody: question.examBody ?? null,
-    examYear: question.examYear ?? null,
     status: question.status,
+    order: question.order ?? 0,
     createdAt: question.createdAt,
     updatedAt: question.updatedAt,
   };
   if (opts.includeAnswer !== false) {
     base.answer = question.answerIndex;
+    base.answerIndex = question.answerIndex;
     base.explanation = question.explanation ?? '';
+    base.modelAnswer = question.modelAnswer ?? '';
   }
   return base;
 };
 
-export const serializePastQuestion = (question: any) => ({
+/** Student-facing question for an in-progress CBT session (never includes answers). */
+export const serializeCbtQuestion = (question: any, extra: Record<string, any> = {}) => ({
   id: question.id,
-  examBody: question.examBody ?? 'WAEC',
-  year: question.examYear ?? new Date().getFullYear(),
+  examTypeSlug: question.examType?.slug ?? '',
+  examTypeName: question.examType?.name ?? '',
+  examYear: question.examYear?.year ?? null,
+  year: question.examYear?.year ?? null,
+  subjectId: question.subjectId,
   subjectSlug: question.subject?.slug ?? '',
   subjectName: question.subject?.name ?? '',
   subjectIcon: question.subject?.icon ?? 'book-open',
+  questionType: displayQuestionType(question.questionType),
   topic: question.topic ?? '',
   question: question.question,
   options: Array.isArray(question.options) ? question.options.map(String) : [],
-  answer: question.answerIndex,
-  explanation: question.explanation ?? '',
+  diagramUrl: question.diagramUrl ?? null,
+  difficulty: displayDifficulty(question.difficulty),
+  ...extra,
 });
+
+export const serializePastQuestion = (question: any) =>
+  serializeQuestion(question, { includeAnswer: true });
 
 export const serializeExam = (exam: any, opts: { includeQuestions?: boolean; includeAnswers?: boolean } = {}) => {
   const links = (exam.questions ?? [])
@@ -245,13 +293,6 @@ export const serializeExam = (exam: any, opts: { includeQuestions?: boolean; inc
   const questions = links.map((link: any) => link.question).filter(Boolean);
   const subjectSlugs = Array.from(
     new Set(questions.map((question: any) => question.subject?.slug).filter(Boolean)),
-  ) as string[];
-  const classSlugs = Array.from(
-    new Set(
-      questions.flatMap((question: any) =>
-        (question.classLevels ?? []).map((link: any) => link.classLevel.slug),
-      ),
-    ),
   ) as string[];
   const base: Record<string, any> = {
     id: exam.id,
@@ -266,7 +307,6 @@ export const serializeExam = (exam: any, opts: { includeQuestions?: boolean; inc
     questionIds: links.map((link: any) => link.questionId),
     questionCount: links.length,
     subjectSlugs,
-    classSlugs,
     createdAt: exam.createdAt,
     updatedAt: exam.updatedAt,
   };

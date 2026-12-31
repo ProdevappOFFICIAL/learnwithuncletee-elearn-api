@@ -8,12 +8,11 @@ import {
 } from './permissions.catalog';
 
 describe('Elearn permission catalog', () => {
-  it('locks account, role, class and settings permissions to ADMIN', () => {
+  it('locks account, role and settings permissions to ADMIN', () => {
     for (const key of [
       'accounts.admins',
       'accounts.members',
       'accounts.students',
-      'classes.manage',
       'settings.manage',
     ]) {
       expect(ADMIN_ONLY_PERMISSION_KEYS).toContain(key);

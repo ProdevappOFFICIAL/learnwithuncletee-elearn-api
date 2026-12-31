@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import { CbtService } from '../assessment/assessment.service';
 import { gradePracticeAttempt } from '../assessment/assessment.service';
 import { QaPublicService } from '../community/community.service';
 import { PublicService } from './public.service';
@@ -11,8 +12,20 @@ const wrap = (handler: Handler) => (req: Request, res: Response, next: NextFunct
   handler(req, res, next).catch(next);
 };
 
+const cbtToken = (req: Request): string => {
+  const header = req.headers['x-cbt-token'];
+  if (Array.isArray(header)) return String(header[0] ?? '');
+  return String(header ?? req.body?.accessToken ?? req.query?.token ?? '');
+};
+
 router.get('/home', wrap(async (_req, res) => res.json({ success: true, data: await PublicService.home() })));
 router.get('/bootstrap', wrap(async (_req, res) => res.json({ success: true, data: await PublicService.bootstrap() })));
+
+router.get('/exam-types', wrap(async (req, res) => res.json({ success: true, data: await PublicService.listExamTypes(req.query) })));
+router.get(
+  '/exam-types/:slug/years',
+  wrap(async (req, res) => res.json({ success: true, data: await PublicService.listExamYears(String(req.params.slug)) })),
+);
 
 router.get('/subjects', wrap(async (_req, res) => res.json({ success: true, data: await PublicService.listSubjects() })));
 router.get(
@@ -52,6 +65,48 @@ router.get(
   wrap(async (req, res) => res.json({ success: true, data: await PublicService.practiceDetail(String(req.params.id)) })),
 );
 
+// ── Dynamic CBT simulator ──────────────────────────────────────────────────────
+router.post(
+  '/cbt/sessions',
+  attachOptionalLearner,
+  wrap(async (req, res) => {
+    const data = await CbtService.createSession(req.body ?? {}, req.elearn?.userId ?? null);
+    res.status(201).json({ success: true, message: 'CBT session started.', data });
+  }),
+);
+router.get(
+  '/cbt/sessions/:id',
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await CbtService.getSession(String(req.params.id), cbtToken(req)) });
+  }),
+);
+router.patch(
+  '/cbt/sessions/:id',
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await CbtService.saveSession(String(req.params.id), cbtToken(req), req.body ?? {}) });
+  }),
+);
+router.post(
+  '/cbt/sessions/:id/submit',
+  attachOptionalLearner,
+  wrap(async (req, res) => {
+    const data = await CbtService.submitSession(
+      String(req.params.id),
+      cbtToken(req),
+      req.body ?? {},
+      req.elearn?.userId ?? null,
+    );
+    res.json({ success: true, message: 'CBT submitted.', data });
+  }),
+);
+router.get(
+  '/cbt/sessions/:id/result',
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await CbtService.getResult(String(req.params.id), cbtToken(req)) });
+  }),
+);
+
+// ── Past questions browser ─────────────────────────────────────────────────────
 router.get(
   '/past-questions',
   wrap(async (req, res) => res.json({ success: true, data: await PublicService.listPastQuestions(req.query) })),
@@ -91,7 +146,7 @@ router.post(
 
 router.get(
   '/leaderboard',
-  wrap(async (req, res) => res.json({ success: true, data: await PublicService.leaderboard(req.query) })),
+  wrap(async (_req, res) => res.json({ success: true, data: await PublicService.leaderboard() })),
 );
 
 router.get('/news', wrap(async (_req, res) => res.json({ success: true, data: await PublicService.listNews() })));

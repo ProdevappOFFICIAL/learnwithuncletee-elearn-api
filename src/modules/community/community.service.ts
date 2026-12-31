@@ -27,17 +27,18 @@ const roleLabelFor = (role: string) => {
   return 'Student';
 };
 
-/** XP leaderboard derived from saved attempts and completed lessons. */
-export const computeLeaderboard = async (classSlug?: string | null) => {
+/** XP leaderboard derived from saved attempts, CBT sessions and completed lessons. */
+export const computeLeaderboard = async () => {
   const settings = await SettingsService.get();
   const lessonXp = settings.xp.lessonComplete ?? 20;
-  const where: any = { role: 'STUDENT', status: 'ACTIVE' };
-  if (classSlug) where.classLevel = { slug: String(classSlug) };
   const users = await prisma.elearnUser.findMany({
-    where,
+    where: { role: 'STUDENT', status: 'ACTIVE' },
     include: {
-      classLevel: true,
       attempts: { select: { percent: true, xpEarned: true, submittedAt: true } },
+      cbtSessions: {
+        where: { status: { in: ['SUBMITTED', 'EXPIRED'] } },
+        select: { percent: true, xpEarned: true, submittedAt: true, startedAt: true },
+      },
       _count: { select: { progress: true } },
     },
     take: 500,
@@ -45,13 +46,24 @@ export const computeLeaderboard = async (classSlug?: string | null) => {
 
   const rows = users
     .map((user) => {
-      const attemptXp = user.attempts.reduce((sum, attempt) => sum + (attempt.xpEarned ?? 0), 0);
+      const practice = user.attempts.map((attempt) => ({
+        percent: attempt.percent,
+        xpEarned: attempt.xpEarned ?? 0,
+        submittedAt: attempt.submittedAt,
+      }));
+      const simulator = user.cbtSessions.map((session) => ({
+        percent: session.percent,
+        xpEarned: session.xpEarned ?? 0,
+        submittedAt: session.submittedAt ?? session.startedAt ?? new Date(),
+      }));
+      const allAttempts = [...practice, ...simulator];
+      const attemptXp = allAttempts.reduce((sum, attempt) => sum + (attempt.xpEarned ?? 0), 0);
       const xp = attemptXp + user._count.progress * lessonXp;
-      const cbtCount = user.attempts.length;
+      const cbtCount = allAttempts.length;
       const accuracy = cbtCount
-        ? Math.round(user.attempts.reduce((sum, attempt) => sum + attempt.percent, 0) / cbtCount)
+        ? Math.round(allAttempts.reduce((sum, attempt) => sum + attempt.percent, 0) / cbtCount)
         : 0;
-      const days = new Set(user.attempts.map((attempt) => attempt.submittedAt.toISOString().slice(0, 10)));
+      const days = new Set(allAttempts.map((attempt) => attempt.submittedAt.toISOString().slice(0, 10)));
       let streak = 0;
       const cursor = new Date();
       cursor.setUTCHours(0, 0, 0, 0);
@@ -63,7 +75,6 @@ export const computeLeaderboard = async (classSlug?: string | null) => {
       return {
         userId: user.id,
         name: user.name,
-        className: user.classLevel?.name ?? 'Learner',
         xp,
         cbtCount,
         accuracy,
@@ -80,13 +91,12 @@ export const computeLeaderboard = async (classSlug?: string | null) => {
 };
 
 export const LeaderboardService = {
-  async list(query: any = {}) {
-    const classSlug = query.classSlug ? String(query.classSlug) : null;
-    const rows = await computeLeaderboard(classSlug);
+  async list(_query: any = {}) {
+    const rows = await computeLeaderboard();
     return rows.map(({ userId: _userId, ...entry }) => entry);
   },
-  async listWithIds(query: any = {}) {
-    return computeLeaderboard(query?.classSlug ? String(query.classSlug) : null);
+  async listWithIds(_query: any = {}) {
+    return computeLeaderboard();
   },
 };
 
