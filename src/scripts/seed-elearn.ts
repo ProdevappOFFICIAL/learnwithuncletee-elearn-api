@@ -43,6 +43,35 @@ const enumDifficulty = (value: unknown): Difficulty => {
   return 'MEDIUM';
 };
 
+/** Icon keys rendered by the web app (Lucide registry) instead of emojis. */
+const SUBJECT_ICONS: Record<string, string> = {
+  mathematics: 'calculator',
+  'english-language': 'book-open',
+  'basic-science': 'microscope',
+  physics: 'atom',
+  chemistry: 'flask-conical',
+  biology: 'dna',
+  economics: 'trending-up',
+  government: 'landmark',
+  literature: 'book-marked',
+  'computer-studies': 'monitor',
+  'civic-education': 'scale',
+  'agricultural-science': 'sprout',
+};
+
+const ARTICLE_ICONS: Record<string, string> = {
+  'how-to-score-above-300-in-the-2027-jamb-utme': 'target',
+  '5-study-habits-that-actually-work-for-secondary-school-students': 'book-open',
+  '2027-exam-timetable-guide-waec-neco-bece-jamb': 'calendar-days',
+  'how-to-answer-summary-questions-in-english': 'pen-line',
+};
+
+const EXAM_ICONS: Record<string, string> = {
+  'mock-1': 'pen-line',
+  'jamb-1': 'target',
+  'waec-1': 'graduation-cap',
+};
+
 const slugifyEmail = (value: string) =>
   value
     .toLowerCase()
@@ -74,6 +103,7 @@ async function main() {
         slug: subject.slug,
         name: subject.name,
         emoji: subject.emoji,
+        icon: SUBJECT_ICONS[subject.slug] ?? 'book-open',
         gradient: subject.gradient,
         description: subject.description,
         order: index,
@@ -83,6 +113,7 @@ async function main() {
       update: {
         name: subject.name,
         emoji: subject.emoji,
+        icon: SUBJECT_ICONS[subject.slug] ?? 'book-open',
         gradient: subject.gradient,
         description: subject.description,
         order: index,
@@ -157,6 +188,7 @@ async function main() {
       description: video.description ?? '',
       durationMins: Number(video.durationMins) || 10,
       emoji: video.emoji ?? '🎬',
+      icon: SUBJECT_ICONS[video.subjectSlug] ?? 'video',
       gradient: video.gradient ?? 'from-emerald-500 to-teal-700',
       views: Number(video.views) || 0,
       order: index,
@@ -306,6 +338,7 @@ async function main() {
       body: joinParas(article.body),
       category: article.category ?? 'Study Skills',
       emoji: article.emoji ?? '📚',
+      icon: ARTICLE_ICONS[article.slug] ?? 'newspaper',
       gradient: article.gradient ?? 'from-emerald-600 to-teal-800',
       readMins: Number(article.readMins) || 3,
       status: 'PUBLISHED' as const,
@@ -326,6 +359,7 @@ async function main() {
       date: exam.date ?? '',
       daysLeft: Number(exam.daysLeft) || 0,
       emoji: exam.emoji ?? '📝',
+      icon: EXAM_ICONS[exam.id] ?? 'calendar-days',
       order: index,
     };
     await prisma.upcomingExam.upsert({

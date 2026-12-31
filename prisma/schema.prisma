@@ -125,6 +125,8 @@ model Subject {
   slug        String        @unique
   name        String
   emoji       String        @default("📘")
+  /// Icon key rendered by the web app (Lucide icon registry) instead of emoji.
+  icon        String        @default("book-open")
   gradient    String        @default("from-emerald-500 to-teal-700")
   description String        @default("")
   order       Int           @default(0)
@@ -204,6 +206,7 @@ model VideoLesson {
   durationMins Int           @default(10)
   videoUrl     String?
   emoji        String        @default("🎬")
+  icon         String        @default("video")
   gradient     String        @default("from-emerald-500 to-teal-700")
   views        Int           @default(0)
   order        Int           @default(0)
@@ -404,6 +407,7 @@ model Article {
   body        String        @default("")
   category    String        @default("Study Skills")
   emoji       String        @default("📚")
+  icon        String        @default("newspaper")
   gradient    String        @default("from-emerald-600 to-teal-800")
   readMins    Int           @default(3)
   status      ContentStatus @default(DRAFT)
@@ -423,6 +427,7 @@ model UpcomingExam {
   date      String   @default("")
   daysLeft  Int      @default(0)
   emoji     String   @default("📝")
+  icon      String   @default("calendar-days")
   order     Int      @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

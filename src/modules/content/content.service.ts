@@ -68,6 +68,11 @@ const resolveSubject = async (input: any) => {
   throw { status: 400, message: 'Please choose a subject.' };
 };
 
+const sanitizeIcon = (value: unknown, fallback: string) => {
+  const raw = String(value ?? '').trim().toLowerCase();
+  return /^[a-z0-9-]{2,40}$/.test(raw) ? raw : fallback;
+};
+
 const toInt = (value: unknown, fallback: number, min = 0, max = 100000) => {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
@@ -188,6 +193,7 @@ export const SubjectsService = {
         name,
         slug,
         emoji: String(input?.emoji ?? '📘').slice(0, 8) || '📘',
+        icon: sanitizeIcon(input?.icon, 'book-open'),
         gradient: String(input?.gradient ?? 'from-emerald-500 to-teal-700').slice(0, 120),
         description: String(input?.description ?? '').slice(0, 600),
         order: toInt(input?.order, 0, 0, 999),
@@ -214,6 +220,7 @@ export const SubjectsService = {
       data.slug = await uniqueSlug('subject', input.slug, id);
     }
     if (input?.emoji !== undefined) data.emoji = String(input.emoji).slice(0, 8) || '📘';
+    if (input?.icon !== undefined) data.icon = sanitizeIcon(input.icon, existing.icon ?? 'book-open');
     if (input?.gradient !== undefined) data.gradient = String(input.gradient).slice(0, 120);
     if (input?.description !== undefined) data.description = String(input.description).slice(0, 600);
     if (input?.order !== undefined) data.order = toInt(input.order, existing.order, 0, 999);
@@ -420,6 +427,7 @@ export const VideosService = {
         durationMins: toInt(input?.durationMins, 10, 1, 600),
         videoUrl: dataUrlIsSafe(input?.videoUrl),
         emoji: String(input?.emoji ?? '🎬').slice(0, 8) || '🎬',
+        icon: sanitizeIcon(input?.icon, 'video'),
         gradient: String(input?.gradient ?? 'from-emerald-500 to-teal-700').slice(0, 120),
         order: toInt(input?.order, 0, 0, 999),
         status,
@@ -451,6 +459,7 @@ export const VideosService = {
     if (input?.durationMins !== undefined) data.durationMins = toInt(input.durationMins, existing.durationMins, 1, 600);
     if (input?.videoUrl !== undefined) data.videoUrl = dataUrlIsSafe(input.videoUrl);
     if (input?.emoji !== undefined) data.emoji = String(input.emoji).slice(0, 8) || '🎬';
+    if (input?.icon !== undefined) data.icon = sanitizeIcon(input.icon, existing.icon ?? 'video');
     if (input?.gradient !== undefined) data.gradient = String(input.gradient).slice(0, 120);
     if (input?.order !== undefined) data.order = toInt(input.order, existing.order, 0, 999);
     if (input?.status !== undefined) {
@@ -533,6 +542,7 @@ export const NewsService = {
         body: joinParagraphs(input?.body),
         category: String(input?.category ?? 'Study Skills').trim() || 'Study Skills',
         emoji: String(input?.emoji ?? '📚').slice(0, 8) || '📚',
+        icon: sanitizeIcon(input?.icon, 'newspaper'),
         gradient: String(input?.gradient ?? 'from-emerald-600 to-teal-800').slice(0, 120),
         readMins: toInt(input?.readMins, 3, 1, 120),
         status,
@@ -559,6 +569,7 @@ export const NewsService = {
     if (input?.body !== undefined) data.body = joinParagraphs(input.body);
     if (input?.category !== undefined) data.category = String(input.category).trim() || 'Study Skills';
     if (input?.emoji !== undefined) data.emoji = String(input.emoji).slice(0, 8) || '📚';
+    if (input?.icon !== undefined) data.icon = sanitizeIcon(input.icon, existing.icon ?? 'newspaper');
     if (input?.gradient !== undefined) data.gradient = String(input.gradient).slice(0, 120);
     if (input?.readMins !== undefined) data.readMins = toInt(input.readMins, existing.readMins, 1, 120);
     if (input?.status !== undefined) {
@@ -643,6 +654,7 @@ export const SettingsService = {
         date: String(input?.date ?? '').trim(),
         daysLeft: toInt(input?.daysLeft, 0, 0, 3650),
         emoji: String(input?.emoji ?? '📝').slice(0, 8) || '📝',
+        icon: sanitizeIcon(input?.icon, 'calendar-days'),
         order: toInt(input?.order, 0, 0, 999),
       },
     });
@@ -660,6 +672,7 @@ export const SettingsService = {
         ...(input?.date !== undefined ? { date: String(input.date).trim() } : {}),
         ...(input?.daysLeft !== undefined ? { daysLeft: toInt(input.daysLeft, existing.daysLeft, 0, 3650) } : {}),
         ...(input?.emoji !== undefined ? { emoji: String(input.emoji).slice(0, 8) || '📝' } : {}),
+        ...(input?.icon !== undefined ? { icon: sanitizeIcon(input.icon, existing.icon ?? 'calendar-days') } : {}),
         ...(input?.order !== undefined ? { order: toInt(input.order, existing.order, 0, 999) } : {}),
       },
     });
