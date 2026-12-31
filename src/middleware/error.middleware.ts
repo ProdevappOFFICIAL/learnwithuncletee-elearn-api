@@ -23,6 +23,12 @@ function classifyPrisma(err: any): AppError | null {
         return new AppError('Record not found.', 404);
       case 'P2014':
         return new AppError('This change would violate a required relation.', 400);
+      case 'P2021':
+      case 'P2022':
+        return new AppError(
+          'The Elearn database schema is out of date. Apply the latest Prisma migration and restart the Elearn API.',
+          503,
+        );
       default:
         return new AppError('Database request failed. Please try again.', 400);
     }
@@ -79,6 +85,12 @@ export const errorHandler = (
     console.error(`[ElearnAPI] ${statusCode} ${req.method} ${req.originalUrl} | ${err?.message ?? 'error'}`);
   }
   if (res.headersSent) return;
+
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    console.error(
+      `[ElearnAPI] Prisma ${err.code} ${req.method} ${req.originalUrl} | ${String(err.message).split('\n').pop()}`,
+    );
+  }
 
   if (err instanceof AppError) {
     send(res, err.statusCode, err.message, err.stack);
