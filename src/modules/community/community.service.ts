@@ -1,11 +1,6 @@
 import { prisma } from '../../lib/prisma';
 import { uniqueSlug } from '../../utils/slug';
-import {
-  leaderboardBadge,
-  leaderboardTone,
-  serializeAnswer,
-  serializeThread,
-} from '../../utils/serializers';
+import { leaderboardTone, serializeAnswer, serializeThread } from '../../utils/serializers';
 import { SettingsService } from '../content/content.service';
 
 const qaInclude = {
@@ -80,7 +75,6 @@ export const computeLeaderboard = async (classSlug?: string | null) => {
 
   return rows.slice(0, 100).map((row, index) => ({
     ...row,
-    badge: leaderboardBadge(index),
     tone: leaderboardTone(index),
   }));
 };

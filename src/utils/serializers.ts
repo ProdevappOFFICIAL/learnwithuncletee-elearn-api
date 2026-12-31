@@ -75,7 +75,6 @@ export const enumDifficulty = (value: unknown): 'EASY' | 'MEDIUM' | 'HARD' => {
   return 'MEDIUM';
 };
 
-const BADGES = ['🌟', '🔥', '🚀', '📚', '💡', '🎯', '🏅', '✨', '📘', '🌱'];
 const TONES = [
   'from-amber-400 to-orange-600',
   'from-emerald-400 to-teal-600',
@@ -89,7 +88,6 @@ const TONES = [
   'from-fuchsia-400 to-pink-600',
 ];
 
-export const leaderboardBadge = (index: number) => BADGES[index % BADGES.length];
 export const leaderboardTone = (index: number) => TONES[index % TONES.length];
 
 export const answerTone = (answer: { isAi?: boolean | null; isTeacher?: boolean | null }) =>
@@ -135,7 +133,6 @@ export const serializeSubject = (subject: any) => ({
   id: subject.id,
   slug: subject.slug,
   name: subject.name,
-  emoji: subject.emoji,
   icon: subject.icon ?? 'book-open',
   gradient: subject.gradient,
   description: subject.description,
@@ -150,7 +147,6 @@ export const serializeLesson = (lesson: any, opts: { includeContent?: boolean } 
   subjectId: lesson.subjectId,
   subjectSlug: lesson.subject?.slug ?? '',
   subjectName: lesson.subject?.name ?? '',
-  subjectEmoji: lesson.subject?.emoji ?? '📘',
   subjectIcon: lesson.subject?.icon ?? 'book-open',
   classSlugs: (lesson.classLevels ?? []).map((link: any) => link.classLevel.slug),
   title: lesson.title,
@@ -182,7 +178,6 @@ export const serializeVideo = (video: any) => ({
   durationMins: video.durationMins,
   views: video.views,
   videoUrl: video.videoUrl ?? null,
-  emoji: video.emoji,
   icon: video.icon ?? 'video',
   gradient: video.gradient,
   status: video.status,
@@ -210,7 +205,6 @@ export const serializeQuestion = (question: any, opts: { includeAnswer?: boolean
     subjectId: question.subjectId,
     subjectSlug: question.subject?.slug ?? '',
     subjectName: question.subject?.name ?? '',
-    subjectEmoji: question.subject?.emoji ?? '📘',
     subjectIcon: question.subject?.icon ?? 'book-open',
     classSlugs: (question.classLevels ?? []).map((link: any) => link.classLevel.slug),
     topic: question.topic ?? '',
@@ -236,7 +230,6 @@ export const serializePastQuestion = (question: any) => ({
   year: question.examYear ?? new Date().getFullYear(),
   subjectSlug: question.subject?.slug ?? '',
   subjectName: question.subject?.name ?? '',
-  subjectEmoji: question.subject?.emoji ?? '📘',
   subjectIcon: question.subject?.icon ?? 'book-open',
   topic: question.topic ?? '',
   question: question.question,
@@ -337,7 +330,6 @@ export const serializeArticle = (article: any) => ({
   category: article.category,
   date: formatDate(article.publishedAt ?? article.createdAt),
   readMins: article.readMins,
-  emoji: article.emoji,
   icon: article.icon ?? 'newspaper',
   gradient: article.gradient,
   body: splitParagraphs(article.body),
@@ -352,7 +344,6 @@ export const serializeUpcomingExam = (exam: any) => ({
   body: exam.body,
   date: exam.date,
   daysLeft: exam.daysLeft,
-  emoji: exam.emoji,
   icon: exam.icon ?? 'calendar-days',
   order: exam.order,
 });

@@ -192,7 +192,6 @@ export const SubjectsService = {
       data: {
         name,
         slug,
-        emoji: String(input?.emoji ?? '📘').slice(0, 8) || '📘',
         icon: sanitizeIcon(input?.icon, 'book-open'),
         gradient: String(input?.gradient ?? 'from-emerald-500 to-teal-700').slice(0, 120),
         description: String(input?.description ?? '').slice(0, 600),
@@ -219,7 +218,6 @@ export const SubjectsService = {
     if (input?.slug !== undefined && String(input.slug).trim() !== existing.slug && String(input.slug).trim()) {
       data.slug = await uniqueSlug('subject', input.slug, id);
     }
-    if (input?.emoji !== undefined) data.emoji = String(input.emoji).slice(0, 8) || '📘';
     if (input?.icon !== undefined) data.icon = sanitizeIcon(input.icon, existing.icon ?? 'book-open');
     if (input?.gradient !== undefined) data.gradient = String(input.gradient).slice(0, 120);
     if (input?.description !== undefined) data.description = String(input.description).slice(0, 600);
@@ -426,7 +424,6 @@ export const VideosService = {
         description: String(input?.description ?? '').trim(),
         durationMins: toInt(input?.durationMins, 10, 1, 600),
         videoUrl: dataUrlIsSafe(input?.videoUrl),
-        emoji: String(input?.emoji ?? '🎬').slice(0, 8) || '🎬',
         icon: sanitizeIcon(input?.icon, 'video'),
         gradient: String(input?.gradient ?? 'from-emerald-500 to-teal-700').slice(0, 120),
         order: toInt(input?.order, 0, 0, 999),
@@ -458,7 +455,6 @@ export const VideosService = {
     if (input?.description !== undefined) data.description = String(input.description).trim();
     if (input?.durationMins !== undefined) data.durationMins = toInt(input.durationMins, existing.durationMins, 1, 600);
     if (input?.videoUrl !== undefined) data.videoUrl = dataUrlIsSafe(input.videoUrl);
-    if (input?.emoji !== undefined) data.emoji = String(input.emoji).slice(0, 8) || '🎬';
     if (input?.icon !== undefined) data.icon = sanitizeIcon(input.icon, existing.icon ?? 'video');
     if (input?.gradient !== undefined) data.gradient = String(input.gradient).slice(0, 120);
     if (input?.order !== undefined) data.order = toInt(input.order, existing.order, 0, 999);
@@ -541,7 +537,6 @@ export const NewsService = {
         excerpt: String(input?.excerpt ?? '').trim(),
         body: joinParagraphs(input?.body),
         category: String(input?.category ?? 'Study Skills').trim() || 'Study Skills',
-        emoji: String(input?.emoji ?? '📚').slice(0, 8) || '📚',
         icon: sanitizeIcon(input?.icon, 'newspaper'),
         gradient: String(input?.gradient ?? 'from-emerald-600 to-teal-800').slice(0, 120),
         readMins: toInt(input?.readMins, 3, 1, 120),
@@ -568,7 +563,6 @@ export const NewsService = {
     if (input?.excerpt !== undefined) data.excerpt = String(input.excerpt).trim();
     if (input?.body !== undefined) data.body = joinParagraphs(input.body);
     if (input?.category !== undefined) data.category = String(input.category).trim() || 'Study Skills';
-    if (input?.emoji !== undefined) data.emoji = String(input.emoji).slice(0, 8) || '📚';
     if (input?.icon !== undefined) data.icon = sanitizeIcon(input.icon, existing.icon ?? 'newspaper');
     if (input?.gradient !== undefined) data.gradient = String(input.gradient).slice(0, 120);
     if (input?.readMins !== undefined) data.readMins = toInt(input.readMins, existing.readMins, 1, 120);
@@ -653,7 +647,6 @@ export const SettingsService = {
         body: String(input?.body ?? 'School Mock').trim() || 'School Mock',
         date: String(input?.date ?? '').trim(),
         daysLeft: toInt(input?.daysLeft, 0, 0, 3650),
-        emoji: String(input?.emoji ?? '📝').slice(0, 8) || '📝',
         icon: sanitizeIcon(input?.icon, 'calendar-days'),
         order: toInt(input?.order, 0, 0, 999),
       },
@@ -671,7 +664,6 @@ export const SettingsService = {
         ...(input?.body !== undefined ? { body: String(input.body).trim() || 'School Mock' } : {}),
         ...(input?.date !== undefined ? { date: String(input.date).trim() } : {}),
         ...(input?.daysLeft !== undefined ? { daysLeft: toInt(input.daysLeft, existing.daysLeft, 0, 3650) } : {}),
-        ...(input?.emoji !== undefined ? { emoji: String(input.emoji).slice(0, 8) || '📝' } : {}),
         ...(input?.icon !== undefined ? { icon: sanitizeIcon(input.icon, existing.icon ?? 'calendar-days') } : {}),
         ...(input?.order !== undefined ? { order: toInt(input.order, existing.order, 0, 999) } : {}),
       },
