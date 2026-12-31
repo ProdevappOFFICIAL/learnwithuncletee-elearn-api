@@ -1,0 +1,459 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ─── Accounts & sessions (completely separate from the school API) ────────────
+
+enum ElearnRole {
+  ADMIN
+  MEMBER
+  STUDENT
+}
+
+enum ElearnAccountStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+}
+
+enum SessionScope {
+  LEARNER
+  STAFF
+}
+
+model ElearnUser {
+  id               String              @id @default(uuid())
+  email            String              @unique
+  passwordHash     String?
+  name             String
+  role             ElearnRole          @default(STUDENT)
+  status           ElearnAccountStatus @default(ACTIVE)
+  avatarUrl        String?
+  classLevelId     String?
+  classLevel       ClassLevel?         @relation(fields: [classLevelId], references: [id], onDelete: SetNull)
+  /// Links an auto-provisioned Elearn ADMIN back to the school admin account.
+  schoolUserId     String?             @unique
+  linkedFromSchool Boolean             @default(false)
+  lastLoginAt      DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  sessions          ElearnSession[]
+  memberPermissions ElearnMemberPermission[]
+  lessons           Lesson[]             @relation("LessonAuthor")
+  articles          Article[]
+  attempts          PracticeAttempt[]
+  progress          LessonProgress[]
+  bookmarks         Bookmark[]
+  threads           QaThread[]
+  answers           QaAnswer[]
+
+  @@index([role, status])
+}
+
+model ElearnSession {
+  id               String       @id @default(uuid())
+  userId           String
+  user             ElearnUser   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Fixed at sign-in: LEARNER (student login/signup) or STAFF (admin/member/link).
+  scope            SessionScope
+  refreshTokenHash String       @unique
+  deviceId         String?
+  deviceName       String?
+  expiresAt        DateTime
+  lastUsedAt       DateTime     @default(now())
+  revokedAt        DateTime?
+  createdAt        DateTime     @default(now())
+
+  @@index([userId])
+}
+
+/// Explicit per-member console permissions assigned by an Admin.
+model ElearnMemberPermission {
+  id            String     @id @default(uuid())
+  userId        String
+  user          ElearnUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permissionKey String
+  grantedById   String?
+  createdAt     DateTime   @default(now())
+
+  @@unique([userId, permissionKey])
+  @@index([userId])
+}
+
+/// Single-use nonces for short-lived school-admin link tokens.
+model ElearnLinkNonce {
+  jti       String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+// ─── Curriculum ────────────────────────────────────────────────────────────────
+
+enum ContentStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+model ClassLevel {
+  id        String   @id @default(uuid())
+  slug      String   @unique
+  name      String
+  level     String   @default("Senior")
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  students  ElearnUser[]
+  subjects  SubjectClassLevel[]
+  lessons   LessonClassLevel[]
+  videos    VideoClassLevel[]
+  questions QuestionClassLevel[]
+}
+
+model Subject {
+  id          String        @id @default(uuid())
+  slug        String        @unique
+  name        String
+  emoji       String        @default("📘")
+  gradient    String        @default("from-emerald-500 to-teal-700")
+  description String        @default("")
+  order       Int           @default(0)
+  status      ContentStatus @default(PUBLISHED)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  classLevels SubjectClassLevel[]
+  lessons     Lesson[]
+  videos      VideoLesson[]
+  questions   Question[]
+  threads     QaThread[]
+}
+
+model SubjectClassLevel {
+  subjectId    String
+  classLevelId String
+  subject      Subject    @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  classLevel   ClassLevel @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
+
+  @@id([subjectId, classLevelId])
+}
+
+model Lesson {
+  id           String        @id @default(uuid())
+  slug         String        @unique
+  subjectId    String
+  subject      Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  title        String
+  summary      String        @default("")
+  unit         String        @default("")
+  durationMins Int           @default(15)
+  objectives   String[]      @default([])
+  /// Paragraphs separated by blank lines.
+  content      String        @default("")
+  keyPoints    String[]      @default([])
+  status       ContentStatus @default(DRAFT)
+  publishedAt  DateTime?
+  authorId     String?
+  author       ElearnUser?   @relation("LessonAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  classLevels LessonClassLevel[]
+  resources   LessonResource[]
+  progress    LessonProgress[]
+
+  @@index([subjectId, status])
+}
+
+model LessonClassLevel {
+  lessonId     String
+  classLevelId String
+  lesson       Lesson     @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  classLevel   ClassLevel @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
+
+  @@id([lessonId, classLevelId])
+}
+
+model LessonResource {
+  id       String @id @default(uuid())
+  lessonId String
+  lesson   Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  label    String
+  type     String @default("note")
+  url      String?
+  order    Int    @default(0)
+}
+
+model VideoLesson {
+  id           String        @id @default(uuid())
+  slug         String        @unique
+  subjectId    String
+  subject      Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  title        String
+  description  String        @default("")
+  durationMins Int           @default(10)
+  videoUrl     String?
+  emoji        String        @default("🎬")
+  gradient     String        @default("from-emerald-500 to-teal-700")
+  views        Int           @default(0)
+  order        Int           @default(0)
+  status       ContentStatus @default(DRAFT)
+  publishedAt  DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  classLevels VideoClassLevel[]
+  chapters    VideoChapter[]
+
+  @@index([subjectId, status])
+}
+
+model VideoClassLevel {
+  videoId      String
+  classLevelId String
+  video        VideoLesson @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  classLevel   ClassLevel  @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
+
+  @@id([videoId, classLevelId])
+}
+
+model VideoChapter {
+  id        String      @id @default(uuid())
+  videoId   String
+  video     VideoLesson @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  label     String
+  atSeconds Int         @default(0)
+  order     Int         @default(0)
+}
+
+// ─── Assessments: unified question bank + practice sets + attempts ────────────
+
+enum QuestionKind {
+  PRACTICE
+  PAST
+}
+
+enum ExamBody {
+  JAMB
+  WAEC
+  NECO
+  BECE
+  SCHOOL
+}
+
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+model Question {
+  id          String        @id @default(uuid())
+  kind        QuestionKind  @default(PRACTICE)
+  subjectId   String
+  subject     Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  topic       String        @default("")
+  question    String
+  options     Json
+  answerIndex Int
+  explanation String        @default("")
+  difficulty  Difficulty    @default(MEDIUM)
+  examBody    ExamBody?
+  examYear    Int?
+  status      ContentStatus @default(PUBLISHED)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  classLevels   QuestionClassLevel[]
+  practiceLinks PracticeExamQuestion[]
+
+  @@index([subjectId, kind, status])
+}
+
+model QuestionClassLevel {
+  questionId   String
+  classLevelId String
+  question     Question   @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  classLevel   ClassLevel @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
+
+  @@id([questionId, classLevelId])
+}
+
+model PracticeExam {
+  id           String        @id @default(uuid())
+  title        String
+  body         ExamBody      @default(SCHOOL)
+  description  String        @default("")
+  durationMins Int           @default(10)
+  difficulty   Difficulty    @default(MEDIUM)
+  passMark     Int           @default(50)
+  status       ContentStatus @default(DRAFT)
+  attemptsCount Int          @default(0)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  questions PracticeExamQuestion[]
+  attempts  PracticeAttempt[]
+}
+
+model PracticeExamQuestion {
+  examId     String
+  exam       PracticeExam @relation(fields: [examId], references: [id], onDelete: Cascade)
+  questionId String
+  question   Question     @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  order      Int          @default(0)
+
+  @@id([examId, questionId])
+}
+
+model PracticeAttempt {
+  id           String       @id @default(uuid())
+  examId       String
+  exam         PracticeExam @relation(fields: [examId], references: [id], onDelete: Cascade)
+  userId       String?
+  user         ElearnUser?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+  score        Int
+  total        Int
+  percent      Int
+  timeSpentSec Int          @default(0)
+  answers      Json
+  xpEarned     Int          @default(0)
+  submittedAt  DateTime     @default(now())
+
+  @@index([examId])
+  @@index([userId])
+  @@index([submittedAt])
+}
+
+// ─── Community ─────────────────────────────────────────────────────────────────
+
+enum QaCategory {
+  ACADEMIC
+  SCHOOL_BASED
+}
+
+enum QaThreadStatus {
+  OPEN
+  ANSWERED
+  CLOSED
+  HIDDEN
+}
+
+model QaThread {
+  id          String         @id @default(uuid())
+  slug        String         @unique
+  title       String
+  body        String
+  category    QaCategory     @default(ACADEMIC)
+  subjectId   String?
+  subject     Subject?       @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  authorId    String?
+  author      ElearnUser?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  authorName  String         @default("Learner")
+  authorRole  String         @default("STUDENT")
+  status      QaThreadStatus @default(OPEN)
+  views       Int            @default(0)
+  upvotes     Int            @default(0)
+  tags        String[]       @default([])
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  answers QaAnswer[]
+
+  @@index([status, category])
+}
+
+model QaAnswer {
+  id         String   @id @default(uuid())
+  threadId   String
+  thread     QaThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  authorId   String?
+  author     ElearnUser? @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  authorName String   @default("Learner")
+  authorRole String   @default("STUDENT")
+  body       String
+  upvotes    Int      @default(0)
+  isAccepted Boolean  @default(false)
+  isTeacher  Boolean  @default(false)
+  isAi       Boolean  @default(false)
+  isHidden   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([threadId])
+}
+
+// ─── News / study tips ─────────────────────────────────────────────────────────
+
+model Article {
+  id          String        @id @default(uuid())
+  slug        String        @unique
+  title       String
+  excerpt     String        @default("")
+  /// Paragraphs separated by blank lines.
+  body        String        @default("")
+  category    String        @default("Study Skills")
+  emoji       String        @default("📚")
+  gradient    String        @default("from-emerald-600 to-teal-800")
+  readMins    Int           @default(3)
+  status      ContentStatus @default(DRAFT)
+  publishedAt DateTime?
+  authorId    String?
+  author      ElearnUser?   @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+}
+
+// ─── Misc settings / milestones ────────────────────────────────────────────────
+
+model UpcomingExam {
+  id        String   @id @default(uuid())
+  title     String
+  body      String   @default("School Mock")
+  date      String   @default("")
+  daysLeft  Int      @default(0)
+  emoji     String   @default("📝")
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ElearnSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+// ─── Learner progress ──────────────────────────────────────────────────────────
+
+model LessonProgress {
+  id          String     @id @default(uuid())
+  userId      String
+  user        ElearnUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lessonId    String
+  lesson      Lesson     @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  completedAt DateTime   @default(now())
+
+  @@unique([userId, lessonId])
+}
+
+model Bookmark {
+  id         String     @id @default(uuid())
+  userId     String
+  user       ElearnUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  targetType String
+  targetId   String
+  createdAt  DateTime   @default(now())
+
+  @@unique([userId, targetType, targetId])
+}
