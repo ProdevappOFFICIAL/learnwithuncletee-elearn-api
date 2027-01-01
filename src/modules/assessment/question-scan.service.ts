@@ -417,7 +417,7 @@ export const QuestionScanService = {
       const scope = {
         examTypeName: examType.name,
         examTypeSlug: examType.slug,
-        examYear: examYear.year,
+        examYear: examYear.label ?? examYear.year,
         subjectName: subject.name,
         questionTypesAllowed: examType.slug === 'waec' ? ['Objective', 'Theory', 'Practical'] : ['Objective'],
       };

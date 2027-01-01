@@ -9,7 +9,7 @@ import {
 const questionInclude = {
   subject: true,
   examType: true,
-  examYear: true,
+  examYear: { include: { examSchool: true } },
   sharedContent: true,
   topics: { include: { topic: true } },
 } as const;

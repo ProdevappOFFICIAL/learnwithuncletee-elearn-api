@@ -1,8 +1,10 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requirePermission } from '../../middleware/rbac.middleware';
+import { prisma } from '../../lib/prisma';
 import {
   CbtService,
   CronService,
+  ExamSchoolsService,
   ExamTypesService,
   ExamYearsService,
   PracticeAdminService,
@@ -10,6 +12,7 @@ import {
 } from './assessment.service';
 import { listEnvelope } from '../../utils/pagination';
 import { QuestionScanService, subscribeScanJob } from './question-scan.service';
+import { QuestionAiService } from './question-ai.service';
 
 const router = Router();
 
@@ -68,10 +71,52 @@ router.delete(
 );
 
 router.get(
+  '/exam-types/:id/schools',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await ExamSchoolsService.list(String(req.params.id)) });
+  }),
+);
+router.post(
+  '/exam-types/:id/schools',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.status(201).json({
+      success: true,
+      message: 'Exam school created.',
+      data: await ExamSchoolsService.create(String(req.params.id), req.body ?? {}),
+    });
+  }),
+);
+router.patch(
+  '/exam-schools/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      message: 'Exam school updated.',
+      data: await ExamSchoolsService.update(String(req.body?.examTypeId ?? ''), String(req.params.id), req.body ?? {}),
+    });
+  }),
+);
+router.delete(
+  '/exam-schools/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    const school = await prisma.examSchool.findUnique({ where: { id: String(req.params.id) } });
+    if (!school) throw { status: 404, message: 'Exam school not found.' };
+    res.json({
+      success: true,
+      message: 'Exam school deleted.',
+      data: await ExamSchoolsService.remove(school.examTypeId, String(req.params.id)),
+    });
+  }),
+);
+router.get(
   '/exam-types/:id/years',
   requirePermission('assessments.questions'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await ExamYearsService.list(String(req.params.id)) });
+    res.json({ success: true, data: await ExamYearsService.list(String(req.params.id), req.query) });
   }),
 );
 router.post(
@@ -83,6 +128,13 @@ router.post(
       message: 'Exam year(s) added.',
       data: await ExamYearsService.add(String(req.params.id), req.body ?? {}),
     });
+  }),
+);
+router.patch(
+  '/exam-years/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, message: 'Exam year updated.', data: await ExamYearsService.update(String(req.params.id), req.body ?? {}) });
   }),
 );
 router.delete(
@@ -134,6 +186,39 @@ router.post(
   wrap(async (req, res) => {
     res.json({ success: true, data: await QuestionsService.transfer(req.body ?? {}) });
   }),
+);
+router.post(
+  '/questions/ai/stream',
+  requirePermission('assessments.questions'),
+  async (req, res, next) => {
+    try {
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+      let aborted = false;
+      req.on('close', () => {
+        aborted = true;
+      });
+      const heartbeat = setInterval(() => {
+        if (aborted) return;
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          /* response closed */
+        }
+      }, 15_000);
+      try {
+        await QuestionAiService.stream(req.body ?? {}, res, () => aborted);
+      } finally {
+        clearInterval(heartbeat);
+      }
+    } catch (err) {
+      next(err);
+    }
+  },
 );
 router.get(
   '/questions/:id',

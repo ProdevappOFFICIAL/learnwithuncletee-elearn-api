@@ -68,9 +68,9 @@ router.get(
 // ── Dynamic CBT simulator ──────────────────────────────────────────────────────
 router.post(
   '/cbt/sessions',
-  attachOptionalLearner,
+  requireLearner,
   wrap(async (req, res) => {
-    const data = await CbtService.createSession(req.body ?? {}, req.elearn?.userId ?? null);
+    const data = await CbtService.createSession(req.body ?? {}, req.elearn!.userId);
     res.status(201).json({ success: true, message: 'CBT session started.', data });
   }),
 );

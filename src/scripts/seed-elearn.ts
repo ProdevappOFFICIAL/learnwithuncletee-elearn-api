@@ -296,11 +296,14 @@ async function main() {
   for (const type of EXAM_TYPE_SEED) {
     const examTypeId = examTypeIdBySlug.get(type.slug)!;
     for (const year of SEED_YEARS) {
-      const row = await prisma.examYear.upsert({
-        where: { examTypeId_year: { examTypeId, year } },
-        create: { examTypeId, year },
-        update: {},
+      const existingYear = await prisma.examYear.findFirst({
+        where: { examTypeId, examSchoolId: null, OR: [{ year }, { label: String(year) }] },
       });
+      const row =
+        existingYear ??
+        (await prisma.examYear.create({
+          data: { examTypeId, year, label: String(year) },
+        }));
       examYearIdByKey.set(`${type.slug}:${year}`, row.id);
     }
   }
@@ -414,11 +417,14 @@ async function main() {
     }
     if (!examTypeId) continue;
     if (!examYearId) {
-      const examYear = await prisma.examYear.upsert({
-        where: { examTypeId_year: { examTypeId, year } },
-        create: { examTypeId, year },
-        update: {},
+      const existingYear = await prisma.examYear.findFirst({
+        where: { examTypeId, examSchoolId: null, OR: [{ year }, { label: String(year) }] },
       });
+      const examYear =
+        existingYear ??
+        (await prisma.examYear.create({
+          data: { examTypeId, year, label: String(year) },
+        }));
       examYearId = examYear.id;
       examYearIdByKey.set(`${examTypeSlug}:${year}`, examYearId);
     }
@@ -459,11 +465,14 @@ async function main() {
     const examTypeId = examTypeIdBySlug.get(q.examTypeSlug);
     const subjectId = subjectIdBySlug.get(q.subjectSlug);
     if (!examTypeId || !subjectId) continue;
-    const examYear = await prisma.examYear.upsert({
-      where: { examTypeId_year: { examTypeId, year: q.year } },
-      create: { examTypeId, year: q.year },
-      update: {},
+    const existingExamYear = await prisma.examYear.findFirst({
+      where: { examTypeId, examSchoolId: null, OR: [{ year: q.year }, { label: String(q.year) }] },
     });
+    const examYear =
+      existingExamYear ??
+      (await prisma.examYear.create({
+        data: { examTypeId, year: q.year, label: String(q.year) },
+      }));
     const isObjective = q.questionType === 'OBJECTIVE';
     const topicId = await ensureTopic(subjectId, q.topic);
     const questionFormat = !isObjective

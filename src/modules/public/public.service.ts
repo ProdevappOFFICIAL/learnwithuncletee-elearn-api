@@ -27,7 +27,7 @@ const videoInclude = {
 const questionInclude = {
   subject: true,
   examType: true,
-  examYear: true,
+  examYear: { include: { examSchool: true } },
   sharedContent: true,
   topics: { include: { topic: true } },
 } as const;
@@ -42,12 +42,21 @@ const threadInclude = {
   answers: { orderBy: { createdAt: 'asc' as const } },
 } as const;
 const examTypeInclude = {
+  schools: {
+    orderBy: [{ order: 'asc' as const }, { name: 'asc' as const }],
+    include: {
+      years: {
+        orderBy: { label: 'asc' as const },
+        include: { _count: { select: { questions: true } } },
+      },
+    },
+  },
   years: {
-    orderBy: { year: 'asc' as const },
-    include: { _count: { select: { questions: true } } },
+    orderBy: { label: 'asc' as const },
+    include: { _count: { select: { questions: true } }, examSchool: true },
   },
   _count: { select: { questions: true } },
-} as const;
+};
 
 const publicLeaderboard = async () => {
   const rows = await computeLeaderboard();
@@ -241,8 +250,8 @@ export const PublicService = {
     if (!examType) throw { status: 404, message: 'Exam type not found.' };
     const rows = await prisma.examYear.findMany({
       where: { examTypeId: examType.id },
-      include: { _count: { select: { questions: true } } },
-      orderBy: { year: 'asc' },
+      include: { _count: { select: { questions: true } }, examSchool: true },
+      orderBy: { label: 'asc' },
     });
     return rows.map(serializeExamYear);
   },
@@ -333,6 +342,7 @@ export const PublicService = {
     const subjectSlug = String(query.subject ?? query.subjectSlug ?? '').trim();
     const examTypeSlug = String(query.examType ?? query.examTypeSlug ?? '').trim();
     const yearRaw = String(query.year ?? '').trim();
+    const examSchoolRaw = String(query.examSchoolId ?? query.examSchool ?? '').trim();
     const questionTypeRaw = String(query.questionType ?? query.type ?? '').trim().toUpperCase();
     const topic = String(query.topic ?? '').trim();
     const q = String(query.q ?? '').trim();
@@ -355,9 +365,18 @@ export const PublicService = {
     const where: any = { status: 'PUBLISHED' };
     if (subjectId) where.subjectId = subjectId;
     if (examTypeId) where.examTypeId = examTypeId;
-    if (yearRaw) {
-      const year = Number(yearRaw);
-      if (Number.isInteger(year)) where.examYear = { year };
+    if (yearRaw || examSchoolRaw) {
+      const yearWhere: any = {};
+      if (yearRaw) {
+        const year = Number(yearRaw);
+        yearWhere.OR = [
+          { label: yearRaw },
+          ...(Number.isInteger(year) ? [{ year }] : []),
+          { id: yearRaw },
+        ];
+      }
+      if (examSchoolRaw) yearWhere.examSchool = { OR: [{ id: examSchoolRaw }, { slug: examSchoolRaw }] };
+      where.examYear = yearWhere;
     }
     if (['OBJECTIVE', 'THEORY', 'PRACTICAL'].includes(questionTypeRaw)) {
       where.questionType = enumQuestionType(questionTypeRaw);
@@ -379,7 +398,7 @@ export const PublicService = {
       prisma.question.findMany({
         where,
         include: questionInclude,
-        orderBy: [{ examYear: { year: 'asc' } }, { order: 'asc' }, { createdAt: 'asc' }],
+        orderBy: [{ examYear: { label: 'asc' } }, { order: 'asc' }, { createdAt: 'asc' }],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -455,7 +474,7 @@ export const PublicService = {
         },
         include: questionInclude,
         take: 12,
-        orderBy: [{ examYear: { year: 'desc' } }, { order: 'asc' }],
+        orderBy: [{ examYear: { label: 'desc' } }, { order: 'asc' }],
       }),
       prisma.qaThread.findMany({
         where: {

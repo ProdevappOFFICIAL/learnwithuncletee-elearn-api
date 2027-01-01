@@ -237,11 +237,21 @@ export const serializeVideo = (video: any) => ({
 export const serializeExamYear = (year: any) => ({
   id: year.id,
   examTypeId: year.examTypeId,
-  year: year.year,
+  examSchoolId: year.examSchoolId ?? null,
+  examSchoolName: year.examSchool?.name ?? '',
+  examSchoolSlug: year.examSchool?.slug ?? '',
+  label: year.label ?? (year.year != null ? String(year.year) : ''),
+  year: year.year ?? year.label ?? '',
   questionCount: year._count?.questions ?? year.questionCount,
   createdAt: year.createdAt,
   updatedAt: year.updatedAt,
 });
+
+const yearSortValue = (year: any) => {
+  const label = String(year?.label ?? year?.year ?? '');
+  const n = Number(label);
+  return Number.isFinite(n) ? n : Number(year?.year) || 0;
+};
 
 export const serializeExamType = (type: any) => ({
   id: type.id,
@@ -252,13 +262,30 @@ export const serializeExamType = (type: any) => ({
   order: type.order ?? 0,
   isActive: Boolean(type.isActive),
   showOnHome: Boolean(type.showOnHome),
+  usesExamSchools: Boolean(type.usesExamSchools),
   simulatorConfig: type.simulatorConfig ?? null,
   yearCount: type._count?.years ?? type.years?.length ?? 0,
   questionCount: type._count?.questions ?? type.questionCount,
+  schools: Array.isArray(type.schools)
+    ? type.schools
+        .slice()
+        .sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0) || String(a.name).localeCompare(String(b.name)))
+        .map((school: any) => ({
+          id: school.id,
+          examTypeId: school.examTypeId,
+          name: school.name,
+          slug: school.slug,
+          order: school.order ?? 0,
+          isActive: Boolean(school.isActive),
+          years: Array.isArray(school.years)
+            ? school.years.slice().sort((a: any, b: any) => yearSortValue(a) - yearSortValue(b)).map(serializeExamYear)
+            : undefined,
+        }))
+    : undefined,
   years: Array.isArray(type.years)
     ? type.years
         .slice()
-        .sort((a: any, b: any) => a.year - b.year)
+        .sort((a: any, b: any) => yearSortValue(a) - yearSortValue(b) || String(a.label ?? '').localeCompare(String(b.label ?? '')))
         .map(serializeExamYear)
     : undefined,
   createdAt: type.createdAt,
@@ -301,8 +328,11 @@ export const serializeQuestion = (question: any, opts: { includeAnswer?: boolean
     examTypeSlug: question.examType?.slug ?? '',
     examTypeName: question.examType?.name ?? '',
     examYearId: question.examYearId,
-    examYear: question.examYear?.year ?? null,
-    year: question.examYear?.year ?? null,
+    examYear: question.examYear?.label ?? question.examYear?.year ?? null,
+    year: question.examYear?.label ?? question.examYear?.year ?? null,
+    examYearLabel: question.examYear?.label ?? (question.examYear?.year != null ? String(question.examYear.year) : ''),
+    examSchoolId: question.examYear?.examSchoolId ?? null,
+    examSchoolName: question.examYear?.examSchool?.name ?? '',
     subjectId: question.subjectId,
     subjectSlug: question.subject?.slug ?? '',
     subjectName: question.subject?.name ?? '',
@@ -347,8 +377,11 @@ export const serializeCbtQuestion = (question: any, extra: Record<string, any> =
     id: question.id,
     examTypeSlug: question.examType?.slug ?? '',
     examTypeName: question.examType?.name ?? '',
-    examYear: question.examYear?.year ?? null,
-    year: question.examYear?.year ?? null,
+    examYear: question.examYear?.label ?? question.examYear?.year ?? null,
+    year: question.examYear?.label ?? question.examYear?.year ?? null,
+    examYearLabel: question.examYear?.label ?? (question.examYear?.year != null ? String(question.examYear.year) : ''),
+    examSchoolId: question.examYear?.examSchoolId ?? null,
+    examSchoolName: question.examYear?.examSchool?.name ?? '',
     subjectId: question.subjectId,
     subjectSlug: question.subject?.slug ?? '',
     subjectName: question.subject?.name ?? '',

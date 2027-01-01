@@ -296,29 +296,54 @@ model ExamType {
   order           Int      @default(0)
   isActive        Boolean  @default(true)
   showOnHome      Boolean  @default(true)
+  /// When true an Exam School step sits between this exam type and its years (e.g. POSTUTME).
+  usesExamSchools Boolean  @default(false)
   /// Standard simulator preset: subjectCount, mandatorySubjectSlugs, questionsPerSubject, durationMins, instructions.
   simulatorConfig Json?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  schools     ExamSchool[]
   years       ExamYear[]
   questions   Question[]
   cbtSessions CbtSession[]
 }
 
-/// Exam years shown under each exam type (admin-managed + auto-added by cron).
-model ExamYear {
+/// University / institution an exam is written for (e.g. UNILAG POSTUTME).
+model ExamSchool {
   id         String   @id @default(uuid())
   examTypeId String
   examType   ExamType @relation(fields: [examTypeId], references: [id], onDelete: Cascade)
-  year       Int
+  name       String
+  slug       String
+  order      Int      @default(0)
+  isActive   Boolean  @default(true)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
+  years ExamYear[]
+
+  @@unique([examTypeId, slug])
+  @@index([examTypeId, order])
+}
+
+/// Exam years shown under an exam type (or exam school). Labels accept text or numbers
+/// such as "General", "2024" or "2024/2025"; `year` keeps a numeric value when possible.
+model ExamYear {
+  id           String     @id @default(uuid())
+  examTypeId   String
+  examType     ExamType   @relation(fields: [examTypeId], references: [id], onDelete: Cascade)
+  examSchoolId String?
+  examSchool   ExamSchool? @relation(fields: [examSchoolId], references: [id], onDelete: Cascade)
+  year         Int?
+  label        String
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
   questions Question[]
 
-  @@unique([examTypeId, year])
-  @@index([examTypeId, year])
+  @@index([examTypeId, label])
+  @@index([examSchoolId, label])
 }
 
 model Question {

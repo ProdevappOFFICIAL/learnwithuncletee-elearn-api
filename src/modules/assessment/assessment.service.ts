@@ -37,7 +37,7 @@ import {
 const questionInclude = {
   subject: true,
   examType: true,
-  examYear: true,
+  examYear: { include: { examSchool: true } },
   sharedContent: true,
   topics: { include: { topic: true } },
 } as const;
@@ -66,12 +66,21 @@ const examInclude = {
 } as const;
 
 const examTypeInclude = {
+  schools: {
+    orderBy: [{ order: 'asc' as const }, { name: 'asc' as const }],
+    include: {
+      years: {
+        orderBy: { label: 'asc' as const },
+        include: { _count: { select: { questions: true } } },
+      },
+    },
+  },
   years: {
-    orderBy: { year: 'asc' as const },
-    include: { _count: { select: { questions: true } } },
+    orderBy: { label: 'asc' as const },
+    include: { _count: { select: { questions: true } }, examSchool: true },
   },
   _count: { select: { questions: true } },
-} as const;
+};
 
 type ContentStatusValue = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
 
@@ -180,9 +189,17 @@ const resolveExamYear = async (input: any, examTypeId: string, existing?: any) =
     return row;
   }
   if (input?.year !== undefined && input?.year !== null && input?.year !== '') {
-    const year = Number(input.year);
-    const row = await prisma.examYear.findUnique({
-      where: { examTypeId_year: { examTypeId, year } },
+    const raw = String(input.year).trim();
+    const numeric = Number(raw);
+    const row = await prisma.examYear.findFirst({
+      where: {
+        examTypeId,
+        ...(input?.examSchoolId ? { examSchoolId: String(input.examSchoolId) } : {}),
+        OR: [
+          { label: raw },
+          ...(Number.isInteger(numeric) ? [{ year: numeric }] : []),
+        ],
+      },
     });
     if (!row) throw { status: 400, message: 'Selected exam year was not found.' };
     return row;
@@ -229,6 +246,7 @@ export const ExamTypesService = {
         order: toInt(input?.order, 0, 0, 999),
         isActive: input?.isActive === undefined ? true : Boolean(input.isActive),
         showOnHome: input?.showOnHome === undefined ? true : Boolean(input.showOnHome),
+        usesExamSchools: Boolean(input?.usesExamSchools),
         simulatorConfig: (sanitizeSimulatorConfig(input?.simulatorConfig) ?? undefined) as any,
       },
       include: examTypeInclude,
@@ -253,6 +271,7 @@ export const ExamTypesService = {
     if (input?.order !== undefined) data.order = toInt(input.order, existing.order, 0, 999);
     if (input?.isActive !== undefined) data.isActive = Boolean(input.isActive);
     if (input?.showOnHome !== undefined) data.showOnHome = Boolean(input.showOnHome);
+    if (input?.usesExamSchools !== undefined) data.usesExamSchools = Boolean(input.usesExamSchools);
     if (input?.simulatorConfig !== undefined) {
       data.simulatorConfig = (sanitizeSimulatorConfig(input.simulatorConfig) ?? null) as any;
     }
@@ -277,14 +296,175 @@ export const ExamTypesService = {
   },
 };
 
-export const ExamYearsService = {
+export const ExamSchoolsService = {
   async list(examTypeId: string) {
     const examType = await prisma.examType.findUnique({ where: { id: examTypeId } });
     if (!examType) throw { status: 404, message: 'Exam type not found.' };
-    const rows = await prisma.examYear.findMany({
+    const rows = await prisma.examSchool.findMany({
       where: { examTypeId },
-      include: { _count: { select: { questions: true } } },
-      orderBy: { year: 'asc' },
+      include: {
+        years: { orderBy: { label: 'asc' }, include: { _count: { select: { questions: true } } } },
+      },
+      orderBy: [{ order: 'asc' }, { name: 'asc' }],
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      examTypeId: row.examTypeId,
+      name: row.name,
+      slug: row.slug,
+      order: row.order ?? 0,
+      isActive: Boolean(row.isActive),
+      years: row.years.map(serializeExamYear),
+      yearCount: row.years.length,
+      questionCount: row.years.reduce((sum, year) => sum + (year._count?.questions ?? 0), 0),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    }));
+  },
+
+  async create(examTypeId: string, input: any) {
+    const examType = await prisma.examType.findUnique({ where: { id: examTypeId } });
+    if (!examType) throw { status: 404, message: 'Exam type not found.' };
+    if (!examType.usesExamSchools) {
+      throw { status: 400, message: 'Enable “Uses exam schools” on this exam type first.' };
+    }
+    const name = String(input?.name ?? '').trim().slice(0, 160);
+    if (!name) throw { status: 400, message: 'Exam school name is required.' };
+    const base =
+      String(input?.slug ?? '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') ||
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') ||
+      `school-${Date.now().toString(36)}`;
+    const existing = await prisma.examSchool.findMany({
+      where: { examTypeId, slug: { startsWith: base } },
+      select: { slug: true },
+    });
+    const taken = new Set(existing.map((row) => row.slug));
+    let slug = base;
+    let n = 2;
+    while (taken.has(slug)) {
+      slug = `${base}-${n}`;
+      n += 1;
+    }
+    const row = await prisma.examSchool.create({
+      data: {
+        examTypeId,
+        name,
+        slug,
+        order: toInt(input?.order, 0, 0, 999),
+        isActive: input?.isActive === undefined ? true : Boolean(input.isActive),
+      },
+    });
+    return {
+      id: row.id,
+      examTypeId: row.examTypeId,
+      name: row.name,
+      slug: row.slug,
+      order: row.order,
+      isActive: row.isActive,
+      years: [],
+      yearCount: 0,
+      questionCount: 0,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  },
+
+  async update(examTypeId: string, id: string, input: any) {
+    const existing = await prisma.examSchool.findFirst({ where: { id, examTypeId } });
+    if (!existing) throw { status: 404, message: 'Exam school not found.' };
+    const data: any = {};
+    if (input?.name !== undefined) {
+      const name = String(input.name).trim().slice(0, 160);
+      if (!name) throw { status: 400, message: 'Exam school name is required.' };
+      data.name = name;
+    }
+    if (input?.slug !== undefined && String(input.slug).trim() && String(input.slug).trim() !== existing.slug) {
+      const base = String(input.slug)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      if (base) {
+        const rows = await prisma.examSchool.findMany({
+          where: { examTypeId, slug: { startsWith: base } },
+          select: { id: true, slug: true },
+        });
+        const taken = new Set(rows.filter((row) => row.id !== id).map((row) => row.slug));
+        let slug = base;
+        let n = 2;
+        while (taken.has(slug)) {
+          slug = `${base}-${n}`;
+          n += 1;
+        }
+        data.slug = slug;
+      }
+    }
+    if (input?.order !== undefined) data.order = toInt(input.order, existing.order ?? 0, 0, 999);
+    if (input?.isActive !== undefined) data.isActive = Boolean(input.isActive);
+    await prisma.examSchool.update({ where: { id }, data });
+    const updated = await prisma.examSchool.findUnique({
+      where: { id },
+      include: {
+        years: { orderBy: { label: 'asc' }, include: { _count: { select: { questions: true } } } },
+      },
+    });
+    if (!updated) throw { status: 404, message: 'Exam school not found.' };
+    return {
+      id: updated.id,
+      examTypeId: updated.examTypeId,
+      name: updated.name,
+      slug: updated.slug,
+      order: updated.order,
+      isActive: Boolean(updated.isActive),
+      years: updated.years.map(serializeExamYear),
+      yearCount: updated.years.length,
+      questionCount: updated.years.reduce((sum, year) => sum + (year._count?.questions ?? 0), 0),
+      createdAt: updated.createdAt,
+      updatedAt: updated.updatedAt,
+    };
+  },
+
+  async remove(examTypeId: string, id: string) {
+    const existing = await prisma.examSchool.findFirst({
+      where: { id, examTypeId },
+      include: { _count: { select: { years: true } } },
+    });
+    if (!existing) throw { status: 404, message: 'Exam school not found.' };
+    if (existing._count.years > 0) {
+      throw { status: 409, message: 'This exam school still has exam years. Delete them first.' };
+    }
+    await prisma.examSchool.delete({ where: { id } });
+    return { deleted: true };
+  },
+};
+
+export const ExamYearsService = {
+  async list(examTypeId: string, query: any = {}) {
+    const examType = await prisma.examType.findUnique({ where: { id: examTypeId } });
+    if (!examType) throw { status: 404, message: 'Exam type not found.' };
+    const schoolId = query?.examSchoolId ?? query?.schoolId;
+    const where: any = { examTypeId };
+    if (schoolId === 'none') {
+      where.examSchoolId = null;
+    } else if (schoolId) {
+      const school = await prisma.examSchool.findFirst({
+        where: { id: String(schoolId), examTypeId },
+        select: { id: true },
+      });
+      if (!school) throw { status: 404, message: 'Exam school not found for this exam type.' };
+      where.examSchoolId = school.id;
+    }
+    const rows = await prisma.examYear.findMany({
+      where,
+      include: { _count: { select: { questions: true } }, examSchool: true },
+      orderBy: { label: 'asc' },
     });
     return rows.map(serializeExamYear);
   },
@@ -292,43 +472,99 @@ export const ExamYearsService = {
   async add(examTypeId: string, input: any) {
     const examType = await prisma.examType.findUnique({ where: { id: examTypeId } });
     if (!examType) throw { status: 404, message: 'Exam type not found.' };
+
+    let examSchoolId: string | null = null;
+    const rawSchoolId = input?.examSchoolId ?? input?.schoolId;
+    if (examType.usesExamSchools) {
+      if (!rawSchoolId) {
+        throw { status: 400, message: 'Choose an exam school before adding exam years.' };
+      }
+      const school = await prisma.examSchool.findFirst({
+        where: { id: String(rawSchoolId), examTypeId },
+        select: { id: true },
+      });
+      if (!school) throw { status: 400, message: 'Exam school does not belong to this exam type.' };
+      examSchoolId = school.id;
+    }
+
     const rawValues: unknown[] = Array.isArray(input?.years)
       ? input.years
-      : Array.isArray(input)
-        ? input
-        : [input?.year ?? input?.value];
-    const years = rawValues.map((raw) => {
-      const text = String(raw ?? '').trim();
-      if (!/^\d{4}$/.test(text)) {
-        throw { status: 400, message: 'Exam years must be 4-digit numbers like 1978 or 2026.' };
-      }
-      const year = Number(text);
-      if (year < 1900 || year > 2100) {
-        throw { status: 400, message: 'Exam year must be between 1900 and 2100.' };
-      }
-      return year;
-    });
-    const unique = Array.from(new Set(years));
-    if (unique.length === 0) throw { status: 400, message: 'Enter at least one exam year.' };
+      : Array.isArray(input?.labels)
+        ? input.labels
+        : Array.isArray(input)
+          ? input
+          : [input?.label ?? input?.year ?? input?.value];
+    const labels = rawValues
+      .map((raw) => String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 60))
+      .filter(Boolean);
+    if (labels.length === 0) throw { status: 400, message: 'Enter at least one exam year or label.' };
+    const uniqueLabels = Array.from(new Map(labels.map((label) => [label.toLowerCase(), label])).values());
 
     const existing = await prisma.examYear.findMany({
-      where: { examTypeId, year: { in: unique } },
-      select: { year: true },
+      where: {
+        examTypeId,
+        examSchoolId,
+      },
+      select: { label: true },
     });
-    const existingSet = new Set(existing.map((row) => row.year));
-    const toCreate = unique.filter((year) => !existingSet.has(year));
+    const existingSet = new Set(existing.map((row) => row.label.toLowerCase()));
+    const toCreate = uniqueLabels.filter((label) => !existingSet.has(label.toLowerCase()));
     if (toCreate.length) {
       await prisma.examYear.createMany({
-        data: toCreate.map((year) => ({ examTypeId, year })),
-        skipDuplicates: true,
+        data: toCreate.map((label) => ({
+          examTypeId,
+          examSchoolId,
+          label,
+          year: /^\d{4}$/.test(label) ? Number(label) : null,
+        })),
       });
     }
     const rows = await prisma.examYear.findMany({
-      where: { examTypeId, year: { in: unique } },
-      include: { _count: { select: { questions: true } } },
-      orderBy: { year: 'asc' },
+      where: { examTypeId, examSchoolId, label: { in: uniqueLabels } },
+      include: { _count: { select: { questions: true } }, examSchool: true },
+      orderBy: { label: 'asc' },
     });
     return rows.map(serializeExamYear);
+  },
+
+  async update(id: string, input: any) {
+    const existing = await prisma.examYear.findUnique({ where: { id }, include: { examType: true } });
+    if (!existing) throw { status: 404, message: 'Exam year not found.' };
+    const data: any = {};
+    if (input?.label !== undefined || input?.year !== undefined) {
+      const label = String(input?.label ?? input?.year ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (!label) throw { status: 400, message: 'Exam year label is required.' };
+      const clash = await prisma.examYear.findMany({
+        where: {
+          examTypeId: existing.examTypeId,
+          examSchoolId: existing.examSchoolId,
+        },
+        select: { id: true, label: true },
+      });
+      if (clash.some((row) => row.id !== id && row.label.toLowerCase() === label.toLowerCase())) {
+        throw { status: 409, message: 'That exam year already exists in this scope.' };
+      }
+      data.label = label;
+      data.year = /^\d{4}$/.test(label) ? Number(label) : null;
+    }
+    if (input?.examSchoolId !== undefined && existing.examType.usesExamSchools) {
+      const rawSchool = input.examSchoolId;
+      if (rawSchool === null || rawSchool === '') {
+        throw { status: 400, message: 'Choose an exam school for this exam year.' };
+      }
+      const school = await prisma.examSchool.findFirst({
+        where: { id: String(rawSchool), examTypeId: existing.examTypeId },
+        select: { id: true },
+      });
+      if (!school) throw { status: 400, message: 'Exam school does not belong to this exam type.' };
+      data.examSchoolId = school.id;
+    }
+    const row = await prisma.examYear.update({
+      where: { id },
+      data,
+      include: { _count: { select: { questions: true } }, examSchool: true },
+    });
+    return serializeExamYear(row);
   },
 
   async remove(id: string) {
@@ -360,19 +596,25 @@ export const CronService = {
   /** Idempotently add the current year to every active exam type. */
   async ensureCurrentExamYear(date: Date = new Date()) {
     const year = lagosYear(date);
+    const label = String(year);
+    // School-based exam types have custom labels (e.g. "General"), so only
+    // direct exam types receive the automatic current-year row.
     const examTypes = await prisma.examType.findMany({
-      where: { isActive: true },
+      where: { isActive: true, usesExamSchools: false },
       select: { id: true, slug: true, name: true },
     });
     const existing = await prisma.examYear.findMany({
-      where: { year, examTypeId: { in: examTypes.map((item) => item.id) } },
+      where: {
+        examTypeId: { in: examTypes.map((item) => item.id) },
+        OR: [{ year }, { label }],
+      },
       select: { examTypeId: true },
     });
     const existingSet = new Set(existing.map((row) => row.examTypeId));
     const toCreate = examTypes.filter((type) => !existingSet.has(type.id));
     if (toCreate.length) {
       await prisma.examYear.createMany({
-        data: toCreate.map((type) => ({ examTypeId: type.id, year })),
+        data: toCreate.map((type) => ({ examTypeId: type.id, year, label })),
         skipDuplicates: true,
       });
     }
@@ -488,10 +730,17 @@ export const QuestionsService = {
     }
     const yearValue = query.examYearId ?? query.yearId;
     if (yearValue) where.examYearId = String(yearValue);
-    else if (query.year) {
-      const yearNumber = Number(query.year);
-      if (Number.isInteger(yearNumber)) where.examYear = { year: yearNumber };
+    const yearRaw = query.year !== undefined && query.year !== '' ? String(query.year).trim() : '';
+    const examYearWhere: any = {};
+    if (yearRaw) {
+      const yearNumber = Number(yearRaw);
+      examYearWhere.OR = [
+        { label: yearRaw },
+        ...(Number.isInteger(yearNumber) ? [{ year: yearNumber }] : []),
+      ];
     }
+    if (query.examSchoolId) examYearWhere.examSchoolId = String(query.examSchoolId);
+    if (Object.keys(examYearWhere).length) where.examYear = examYearWhere;
     const subjectValue = query.subjectId ?? query.subject ?? query.subjectSlug;
     if (subjectValue) {
       where.subject = { OR: [{ id: String(subjectValue) }, { slug: String(subjectValue) }] };
@@ -530,7 +779,7 @@ export const QuestionsService = {
         prisma.question.findMany({
           where,
           include: questionInclude,
-          orderBy: [{ examYear: { year: 'asc' } }, { order: 'asc' }, { createdAt: 'asc' }],
+          orderBy: [{ examYear: { label: 'asc' } }, { order: 'asc' }, { createdAt: 'asc' }],
           skip,
           take: limit,
         }),
@@ -543,7 +792,7 @@ export const QuestionsService = {
     const rows = await prisma.question.findMany({
       where,
       include: questionInclude,
-      orderBy: [{ examYear: { year: 'asc' } }, { order: 'asc' }, { createdAt: 'asc' }],
+      orderBy: [{ examYear: { label: 'asc' } }, { order: 'asc' }, { createdAt: 'asc' }],
       take: 500,
     });
     return rows.map((row) => serializeQuestion(row, { includeAnswer: true }));
@@ -840,7 +1089,7 @@ export const QuestionsService = {
     return {
       mode,
       targetExamType: { id: targetExamType.id, slug: targetExamType.slug, name: targetExamType.name },
-      targetYear: { id: targetYear.id, year: targetYear.year },
+      targetYear: { id: targetYear.id, year: targetYear.label ?? targetYear.year, label: targetYear.label ?? String(targetYear.year ?? '') },
       created,
       moved,
       skipped,
@@ -1307,6 +1556,7 @@ const gradeSession = async (
 
 export const CbtService = {
   async createSession(input: any, userId?: string | null) {
+    if (!userId) throw { status: 401, message: 'Sign in to your student account to start a CBT simulator.' };
     const examType = await resolveExamType(input?.examTypeId ?? input?.examType ?? input?.examTypeSlug);
     if (!examType.isActive) throw { status: 400, message: 'This exam simulator is not available.' };
 
@@ -1372,26 +1622,47 @@ export const CbtService = {
           return toInt(input?.durationMins, 30, 1, 600);
         })();
 
-    const selectedYearNumbers = Array.isArray(input?.years)
+    const selectedYearValues = Array.isArray(input?.years)
       ? Array.from(
           new Set(
             input.years
-              .map((value: any) => Number(value))
-              .filter((value: number) => Number.isInteger(value)),
+              .map((value: any) => String(value ?? '').trim())
+              .filter(Boolean),
           ),
         )
       : [];
+    const selectedSchoolId = input?.examSchoolId ? String(input.examSchoolId) : '';
+    const yearWhere: any = { examTypeId: examType.id };
+    if (selectedSchoolId) {
+      const school = await prisma.examSchool.findFirst({
+        where: { id: selectedSchoolId, examTypeId: examType.id },
+        select: { id: true },
+      });
+      if (!school) throw { status: 400, message: 'Selected exam school was not found for this exam type.' };
+      yearWhere.examSchoolId = school.id;
+    }
+    if (selectedYearValues.length) {
+      yearWhere.OR = selectedYearValues.flatMap((value) => {
+        const numeric = Number(value);
+        return [
+          { id: value },
+          { label: value },
+          ...(Number.isInteger(numeric) ? [{ year: numeric }] : []),
+        ];
+      });
+    }
     const yearRows = await prisma.examYear.findMany({
-      where: {
-        examTypeId: examType.id,
-        ...(selectedYearNumbers.length ? { year: { in: selectedYearNumbers as number[] } } : {}),
-      },
-      orderBy: { year: 'asc' },
+      where: yearWhere,
+      orderBy: { label: 'asc' },
     });
     if (yearRows.length === 0) {
       throw { status: 400, message: 'No exam years match your selection for this exam type.' };
     }
-    const yearIdToNumber = new Map(yearRows.map((row) => [row.id, row.year]));
+    // Text labels such as "General" still need a stable numeric group for the
+    // year balancing strategies; keep real numeric years and slot the rest above.
+    const yearIdToNumber = new Map(
+      yearRows.map((row, index) => [row.id, row.year ?? 3000 + index]),
+    );
 
     const strategyRaw = String(input?.yearStrategy ?? 'RANDOM').toUpperCase();
     const strategy: YearStrategy =
@@ -1465,7 +1736,9 @@ export const CbtService = {
       examTypeSlug: examType.slug,
       examTypeName: examType.name,
       yearStrategy: strategy,
-      years: yearRows.map((row) => row.year),
+      examSchoolId: selectedSchoolId || null,
+      years: yearRows.map((row) => row.label),
+      examYearIds: yearRows.map((row) => row.id),
       maxPerYear,
       difficulty: difficulty ? enumDifficulty(difficulty) : null,
       topic: topic || null,
