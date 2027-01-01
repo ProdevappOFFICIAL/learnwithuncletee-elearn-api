@@ -6,7 +6,13 @@ import {
   serializeUser,
 } from '../../utils/serializers';
 
-const questionInclude = { subject: true, examType: true, examYear: true, topic: true } as const;
+const questionInclude = {
+  subject: true,
+  examType: true,
+  examYear: true,
+  sharedContent: true,
+  topics: { include: { topic: true } },
+} as const;
 
 const bookmarkFormat = (row: { targetType: string; targetId: string }) =>
   row.targetType === 'VIDEO' ? `video:${row.targetId}` : row.targetId;

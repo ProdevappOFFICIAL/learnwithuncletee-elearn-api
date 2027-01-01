@@ -24,7 +24,13 @@ const videoInclude = {
   subject: true,
   chapters: { orderBy: { order: 'asc' as const } },
 } as const;
-const questionInclude = { subject: true, examType: true, examYear: true, topic: true } as const;
+const questionInclude = {
+  subject: true,
+  examType: true,
+  examYear: true,
+  sharedContent: true,
+  topics: { include: { topic: true } },
+} as const;
 const examInclude = {
   questions: {
     orderBy: { order: 'asc' as const },
@@ -356,12 +362,15 @@ export const PublicService = {
     if (['OBJECTIVE', 'THEORY', 'PRACTICAL'].includes(questionTypeRaw)) {
       where.questionType = enumQuestionType(questionTypeRaw);
     }
-    if (topic) where.topic = { name: { contains: topic, mode: 'insensitive' } };
+    if (topic) {
+      where.topics = { some: { topic: { name: { contains: topic, mode: 'insensitive' } } } };
+    }
     if (q) {
       where.OR = [
         { question: { contains: q, mode: 'insensitive' } },
-        { topic: { name: { contains: q, mode: 'insensitive' } } },
+        { topics: { some: { topic: { name: { contains: q, mode: 'insensitive' } } } } },
         { explanation: { contains: q, mode: 'insensitive' } },
+        { sharedContent: { title: { contains: q, mode: 'insensitive' } } },
       ];
     }
 
@@ -438,7 +447,11 @@ export const PublicService = {
       prisma.question.findMany({
         where: {
           status: 'PUBLISHED',
-          OR: [{ question: contains }, { topic: { name: contains } }, { explanation: contains }],
+          OR: [
+            { question: contains },
+            { topics: { some: { topic: { name: contains } } } },
+            { explanation: contains },
+          ],
         },
         include: questionInclude,
         take: 12,

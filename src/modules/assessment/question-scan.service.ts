@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { prisma } from '../../lib/prisma';
 import { QuestionsService } from './assessment.service';
+import { broadTypeForFormat, displayQuestionFormat, normalizeQuestionFormat } from '../../utils/question-format';
 
 const SCHOOL_API_BASE = (() => {
   const raw = (
@@ -47,40 +48,202 @@ const callSchool = async <T = any>(path: string, body: unknown): Promise<T> => {
   return (payload?.data ?? payload) as T;
 };
 
-interface ExtractQuestion {
-  questionType?: string;
-  question: string;
-  options?: string[];
-  answerIndex?: number | null;
-  modelAnswer?: string;
-  explanation?: string;
-  topic?: string;
-  difficulty?: string;
-  diagramDataUrl?: string | null;
-  diagramDescription?: string;
-  diagramMissing?: boolean;
-  needsReview?: boolean;
-  reviewNotes?: string[];
-  confidence?: number;
-}
+type Listener = (event: { type: string; jobId: string; data: any }) => void;
+const scanBus = new EventEmitter();
+scanBus.setMaxListeners(0);
+const runningJobs = new Set<string>();
+let workerStarted = false;
 
-interface GradeResult {
-  questionType?: string;
-  question?: string;
-  options?: string[];
-  answerIndex?: number | null;
-  modelAnswer?: string;
-  explanation?: string;
-  topicSuggestion?: string;
-  difficulty?: string;
-  needsReview?: boolean;
-  reviewNotes?: string[];
-  confidence?: number;
-  warnings?: string[];
-}
+export const subscribeScanJob = (jobId: string, listener: Listener) => {
+  const handler = (event: { type: string; jobId: string; data: any }) => {
+    if (event.jobId === jobId) listener(event);
+  };
+  scanBus.on(`job:${jobId}`, handler);
+  return () => scanBus.off(`job:${jobId}`, handler);
+};
 
-const setJob = (id: string, data: Record<string, unknown>) =>
-  prisma.questionScanJob.update({ where: { id }, data: data as any });
+const publish = (jobId: string, type: string, data: any) => {
+  scanBus.emit(`job:${jobId}`, { type, jobId, data });
+};
+
+const jobSummary = (job: any) => ({
+  id: job.id,
+  status: job.status,
+  stage: job.stage,
+  progress: job.progress,
+  message: job.message,
+  error: job.error,
+  examTypeId: job.examTypeId,
+  examYearId: job.examYearId,
+  subjectId: job.subjectId,
+  createdAt: job.createdAt,
+  updatedAt: job.updatedAt,
+  heartbeatAt: job.heartbeatAt ?? null,
+  result: job.result ?? null,
+  usage: job.usage ?? null,
+});
+
+const draftView = (draft: any) => ({
+  id: draft.id,
+  jobId: draft.jobId,
+  pageIndex: draft.pageIndex,
+  position: draft.position,
+  sourceQuestionNumber: draft.sourceQuestionNumber,
+  stage: draft.stage,
+  version: draft.version,
+  importedQuestionId: draft.importedQuestionId ?? null,
+  data: draft.data ?? {},
+  createdAt: draft.createdAt,
+  updatedAt: draft.updatedAt,
+});
+
+const isAutoFormat = (format: unknown) => {
+  const normal = normalizeQuestionFormat(format);
+  return normal !== 'THEORY' && normal !== 'PRACTICAL';
+};
+
+const buildInitialDraftData = (extracted: any, pageIndex: number, position: number) => {
+  const format = normalizeQuestionFormat(extracted.questionFormat, extracted.questionType);
+  const suggestions = Array.from(
+    new Set(
+      (Array.isArray(extracted.topicSuggestions) ? extracted.topicSuggestions : extracted.topic ? [extracted.topic] : [])
+        .map((topic: any) => String(topic ?? '').trim())
+        .filter(Boolean),
+    ),
+  ).slice(0, 6) as string[];
+  return {
+    questionFormat: format,
+    questionType: broadTypeForFormat(format),
+    questionFormatLabel: displayQuestionFormat(format),
+    question: String(extracted.question ?? '').trim(),
+    options: format === 'MCQ_SINGLE' || format === 'MCQ_MULTIPLE' ? (Array.isArray(extracted.options) ? extracted.options.map(String) : []) : [],
+    answerIndex: null,
+    answerConfig: null,
+    modelAnswer: '',
+    explanation: '',
+    topicSuggestions: suggestions,
+    topicIds: [],
+    newTopics: [],
+    difficulty: 'Medium',
+    status: 'DRAFT',
+    diagramUrl: extracted.diagramDataUrl ?? null,
+    diagramDescription: String(extracted.diagramDescription ?? ''),
+    confidence: Number.isFinite(Number(extracted.confidence)) ? Number(extracted.confidence) : undefined,
+    needsReview: Boolean(extracted.needsReview) || suggestions.length === 0,
+    reviewNotes: Array.isArray(extracted.reviewNotes) ? extracted.reviewNotes.map(String) : [],
+    pageIndex,
+    position,
+    sourceQuestionNumber: Number(extracted.questionNumber) || position + 1,
+  };
+};
+
+const mergeGradedData = (initial: any, graded: any) => {
+  const format = normalizeQuestionFormat(graded.questionFormat ?? initial.questionFormat, initial.questionType);
+  const isChoice = format === 'MCQ_SINGLE' || format === 'MCQ_MULTIPLE';
+  const options = isChoice && Array.isArray(graded.options) && graded.options.length
+    ? graded.options.map(String)
+    : isChoice && Array.isArray(initial.options)
+      ? initial.options.map(String)
+      : [];
+  const reviewNotes = Array.from(
+    new Set([
+      ...(Array.isArray(initial.reviewNotes) ? initial.reviewNotes.map(String) : []),
+      ...(Array.isArray(graded.reviewNotes) ? graded.reviewNotes.map(String) : []),
+      ...(Array.isArray(graded.warnings) ? graded.warnings.map(String) : []),
+    ].filter(Boolean)),
+  );
+  const topicSuggestions = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(graded.topicSuggestions) ? graded.topicSuggestions : []),
+        ...(graded.topicSuggestion ? [graded.topicSuggestion] : []),
+        ...(Array.isArray(initial.topicSuggestions) ? initial.topicSuggestions : []),
+      ]
+        .map((topic: any) => String(topic ?? '').trim())
+        .filter(Boolean),
+    ),
+  ).slice(0, 6);
+  return {
+    ...initial,
+    questionFormat: format,
+    questionType: broadTypeForFormat(format),
+    questionFormatLabel: displayQuestionFormat(format),
+    question: String(graded.question ?? initial.question ?? '').trim(),
+    options,
+    answerIndex: format === 'MCQ_SINGLE' && Number.isInteger(Number(graded.answerIndex)) ? Number(graded.answerIndex) : null,
+    answerConfig:
+      format === 'MCQ_MULTIPLE' || format === 'FILL_BLANK'
+        ? graded.answerConfig ?? initial.answerConfig ?? null
+        : null,
+    modelAnswer: format === 'THEORY' || format === 'PRACTICAL' ? String(graded.modelAnswer ?? initial.modelAnswer ?? '') : '',
+    explanation: String(graded.explanation ?? initial.explanation ?? '').trim(),
+    topicSuggestions,
+    difficulty: ['Easy', 'Medium', 'Hard'].includes(String(graded.difficulty))
+      ? String(graded.difficulty)
+      : initial.difficulty ?? 'Medium',
+    diagramUrl: initial.diagramUrl ?? null,
+    diagramDescription: String(initial.diagramDescription ?? ''),
+    confidence: Number.isFinite(Number(graded.confidence)) ? Number(graded.confidence) : initial.confidence,
+    needsReview: Boolean(graded.needsReview ?? initial.needsReview),
+    reviewNotes,
+    status: initial.status === 'PUBLISHED' || initial.status === 'ARCHIVED' ? initial.status : 'DRAFT',
+  };
+};
+
+const setJobState = async (jobId: string, data: Record<string, unknown>) => {
+  const job = await prisma.questionScanJob.update({
+    where: { id: jobId },
+    data: { ...(data as any), heartbeatAt: new Date() },
+  });
+  publish(jobId, 'job', jobSummary(job));
+  return job;
+};
+
+const updateDraftRecord = async (draft: any, patch: { stage?: string; data?: any; version?: number }) => {
+  const updated = await prisma.questionScanDraft.update({
+    where: { id: draft.id },
+    data: {
+      ...(patch.stage ? { stage: patch.stage } : {}),
+      ...(patch.data !== undefined ? { data: patch.data as any } : {}),
+      version: patch.version ?? draft.version + 1,
+    },
+  });
+  publish(updated.jobId, 'draft', draftView(updated));
+  return updated;
+};
+
+const metaFromResult = (value: unknown) => {
+  const raw = value && typeof value === 'object' ? (value as any) : {};
+  return {
+    scope: raw.scope ?? null,
+    warnings: Array.isArray(raw.warnings) ? raw.warnings.map(String) : [],
+  };
+};
+
+const finalizeJobIfDone = async (jobId: string) => {
+  const job = await prisma.questionScanJob.findUnique({ where: { id: jobId } });
+  if (!job) return;
+  const drafts = await prisma.questionScanDraft.findMany({ where: { jobId } });
+  if (drafts.length === 0) return;
+  const remaining = drafts.filter((draft) => draft.stage !== 'IMPORTED');
+  if (remaining.length === 0) {
+    const already = job.status === 'IMPORTED';
+    await prisma.questionScanJob.update({
+      where: { id: jobId },
+      data: {
+        status: 'IMPORTED',
+        stage: 'Imported',
+        progress: 100,
+        message: `All ${drafts.length} question${drafts.length === 1 ? '' : 's'} added to the Question Bank.`,
+        heartbeatAt: new Date(),
+      },
+    });
+    if (!already) {
+      const fresh = await prisma.questionScanJob.findUnique({ where: { id: jobId } });
+      if (fresh) publish(jobId, 'job', jobSummary(fresh));
+    }
+  }
+};
 
 export const QuestionScanService = {
   async create(input: any, userId: string) {
@@ -136,48 +299,92 @@ export const QuestionScanService = {
     void QuestionScanService.process(job.id).catch((err) => {
       console.error('[Elearn scan job error]', job.id, err?.message ?? err);
     });
-    return { id: job.id, status: job.status, stage: job.stage, progress: job.progress };
+    return jobSummary(job);
   },
 
-  async get(id: string) {
-    const job = await prisma.questionScanJob.findUnique({ where: { id } });
+  async list(query: any = {}) {
+    const where: any = {};
+    if (query.subjectId) where.subjectId = String(query.subjectId);
+    if (query.examTypeId) where.examTypeId = String(query.examTypeId);
+    if (query.examYearId) where.examYearId = String(query.examYearId);
+    if (query.status) where.status = String(query.status).toUpperCase();
+    const rows = await prisma.questionScanJob.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(50, Math.max(1, Number(query.limit) || 20)),
+      include: { _count: { select: { drafts: true, pages: true } } },
+    });
+    return rows.map((row) => ({
+      ...jobSummary(row),
+      draftCount: row._count.drafts,
+      pageCount: row._count.pages,
+    }));
+  },
+
+  async get(id: string, opts: { after?: string } = {}) {
+    const job = await prisma.questionScanJob.findUnique({
+      where: { id },
+      include: {
+        pages: { orderBy: { pageIndex: 'asc' }, select: { pageIndex: true, name: true, status: true, error: true } },
+        drafts: { orderBy: [{ pageIndex: 'asc' }, { position: 'asc' }] },
+      },
+    });
     if (!job) throw { status: 404, message: 'Scan job not found.' };
+    const afterMs = opts.after ? new Date(opts.after).getTime() : NaN;
+    const drafts = Number.isFinite(afterMs)
+      ? job.drafts.filter((draft) => new Date(draft.updatedAt).getTime() > afterMs)
+      : job.drafts;
     return {
-      id: job.id,
-      status: job.status,
-      stage: job.stage,
-      progress: job.progress,
-      message: job.message,
-      error: job.error,
-      result: job.result,
-      createdAt: job.createdAt,
-      updatedAt: job.updatedAt,
+      ...jobSummary(job),
+      pages: job.pages,
+      drafts: drafts.map(draftView),
+      allDraftCount: job.drafts.length,
     };
+  },
+
+  async updateDraft(jobId: string, draftId: string, input: any) {
+    const draft = await prisma.questionScanDraft.findFirst({ where: { id: draftId, jobId } });
+    if (!draft) throw { status: 404, message: 'Scan draft not found.' };
+    if (draft.stage === 'IMPORTED' || draft.stage === 'FAILED') {
+      throw { status: 409, message: 'This draft can no longer be edited.' };
+    }
+    const current = draft.data && typeof draft.data === 'object' ? (draft.data as any) : {};
+    const patch = input?.data && typeof input.data === 'object' ? input.data : input ?? {};
+    const merged = { ...current, ...patch, pageIndex: current.pageIndex ?? draft.pageIndex, position: current.position ?? draft.position, sourceQuestionNumber: current.sourceQuestionNumber ?? draft.sourceQuestionNumber };
+    const updated = await updateDraftRecord(draft, { data: merged });
+    return draftView(updated);
   },
 
   async remove(id: string) {
     const job = await prisma.questionScanJob.findUnique({ where: { id } });
     if (!job) throw { status: 404, message: 'Scan job not found.' };
     await prisma.questionScanJob.delete({ where: { id } });
+    publish(id, 'deleted', { id });
     return { deleted: true };
   },
 
   async retry(id: string) {
     const job = await prisma.questionScanJob.findUnique({ where: { id } });
     if (!job) throw { status: 404, message: 'Scan job not found.' };
-    if (job.status === 'PROCESSING' || job.status === 'QUEUED') {
+    if (runningJobs.has(id) || job.status === 'PROCESSING' || job.status === 'QUEUED') {
       throw { status: 409, message: 'This scan is already running.' };
     }
-    if (job.status === 'IMPORTED') {
-      throw { status: 400, message: 'This scan has already been imported.' };
+    if (job.status === 'IMPORTED') throw { status: 409, message: 'This scan has already been fully imported.' };
+    await prisma.questionScanPage.updateMany({
+      where: { jobId: id, status: 'ERROR' },
+      data: { status: 'PENDING', error: null },
+    });
+    const failedDrafts = await prisma.questionScanDraft.findMany({ where: { jobId: id, stage: 'FAILED' } });
+    for (const draft of failedDrafts) {
+      const data = { ...(draft.data as any), reviewNotes: [] };
+      await prisma.questionScanDraft.update({ where: { id: draft.id }, data: { stage: 'EXTRACTED', data } });
     }
-    await setJob(id, {
+    await setJobState(id, {
       status: 'QUEUED',
       stage: 'Queued',
       progress: 0,
       message: 'Retrying scan',
       error: null,
-      result: null,
     });
     void QuestionScanService.process(id).catch((err) => {
       console.error('[Elearn scan retry error]', id, err?.message ?? err);
@@ -186,13 +393,14 @@ export const QuestionScanService = {
   },
 
   async process(id: string) {
-    const job = await prisma.questionScanJob.findUnique({
-      where: { id },
-      include: { pages: { orderBy: { pageIndex: 'asc' } } },
-    });
-    if (!job) return;
+    if (runningJobs.has(id)) return;
+    runningJobs.add(id);
     try {
-      await setJob(id, { status: 'PROCESSING', stage: 'Preparing scan', progress: 3, message: 'Preparing pages', error: null });
+      const job = await prisma.questionScanJob.findUnique({
+        where: { id },
+        include: { pages: { orderBy: { pageIndex: 'asc' } } },
+      });
+      if (!job || job.status === 'IMPORTED') return;
       const [examType, examYear, subject, topics, existing] = await Promise.all([
         prisma.examType.findUnique({ where: { id: job.examTypeId } }),
         prisma.examYear.findUnique({ where: { id: job.examYearId } }),
@@ -215,105 +423,121 @@ export const QuestionScanService = {
       };
       const topicNames = topics.map((row) => row.name);
       const existingQuestionTexts = existing.map((row) => row.question).filter(Boolean);
-      const drafts: any[] = [];
-      const usage: any[] = [];
-      const warnings: string[] = [];
+      const previousMeta = metaFromResult(job.result);
+      const warnings: string[] = [...previousMeta.warnings];
+      const usage: any[] = Array.isArray(job.usage) ? [...(job.usage as any[])] : [];
       const totalPages = job.pages.length;
+      await setJobState(id, {
+        status: 'PROCESSING',
+        stage: 'Preparing scan',
+        progress: 3,
+        message: 'Preparing pages',
+        error: null,
+        result: { ...previousMeta, scope, warnings },
+      });
 
       for (let pageIndex = 0; pageIndex < totalPages; pageIndex += 1) {
         const page = job.pages[pageIndex];
-        const baseProgress = 5 + Math.round((pageIndex / totalPages) * 80);
-        await setJob(id, {
-          stage: `Reading page ${pageIndex + 1} of ${totalPages}`,
-          progress: baseProgress,
-          message: 'Extracting questions from the page',
-        });
-        let extracted: ExtractQuestion[] = [];
-        try {
-          const result = await callSchool<{ questions?: ExtractQuestion[] }>('extract', {
-            page: { name: page.name, mimeType: page.mimeType, dataUrl: page.dataUrl },
-            scope,
-            topics: topicNames,
+        if (page.status !== 'DONE') {
+          await setJobState(id, {
+            stage: `Reading page ${pageIndex + 1} of ${totalPages}`,
+            progress: 5 + Math.round((pageIndex / totalPages) * 70),
+            message: 'Extracting questions from the page',
+            result: { scope, warnings },
           });
-          extracted = Array.isArray(result?.questions) ? result.questions : [];
-          if (Array.isArray((result as any)?.usage)) usage.push(...(result as any).usage);
-          if (Array.isArray((result as any)?.warnings)) warnings.push(...(result as any).warnings.map(String));
-        } catch (err: any) {
-          warnings.push(`Page ${pageIndex + 1}: ${err?.message ?? 'extraction failed'}`);
-        }
-        for (let qIndex = 0; qIndex < extracted.length; qIndex += 1) {
-          const item = extracted[qIndex];
-          if (!item?.question || String(item.question).trim().length < 2) continue;
-          const overall = drafts.length + 1;
-          await setJob(id, {
-            stage: `Reviewing question ${overall} (page ${pageIndex + 1})`,
-            progress: Math.min(89, baseProgress + Math.round(((qIndex + 1) / Math.max(1, extracted.length)) * (80 / totalPages))),
-            message: `Solving, verifying and explaining question ${overall}`,
-          });
-          let graded: GradeResult = {};
-          const reviewNotes: string[] = Array.isArray(item.reviewNotes) ? [...item.reviewNotes] : [];
+          let extracted: any[] = [];
           try {
-            const result = await callSchool<GradeResult & { usage?: any[] }>('grade-question', {
+            const result = await callSchool<any>('extract', {
+              page: { name: page.name, mimeType: page.mimeType, dataUrl: page.dataUrl },
+              scope,
+              topics: topicNames,
+            });
+            extracted = Array.isArray(result?.questions) ? result.questions : [];
+            if (Array.isArray(result?.usage)) usage.push(...result.usage);
+            if (Array.isArray(result?.warnings)) warnings.push(...result.warnings.map(String));
+            await prisma.questionScanPage.update({
+              where: { id: page.id },
+              data: { status: 'DONE', extracted: extracted as any, error: null },
+            });
+          } catch (err: any) {
+            const message = String(err?.message ?? 'Extraction failed');
+            warnings.push(`Page ${pageIndex + 1}: ${message}`);
+            await prisma.questionScanPage.update({
+              where: { id: page.id },
+              data: { status: 'ERROR', error: message },
+            });
+            await setJobState(id, { result: { scope, warnings } });
+            continue;
+          }
+          let nextPosition = await prisma.questionScanDraft.count({ where: { jobId: id, pageIndex } });
+          for (const item of extracted) {
+            if (!item?.question || String(item.question).trim().length < 2) continue;
+            const data = buildInitialDraftData(item, pageIndex, nextPosition);
+            const createdDraft = await prisma.questionScanDraft.create({
+              data: {
+                jobId: id,
+                pageIndex,
+                position: nextPosition,
+                sourceQuestionNumber: Number(item.questionNumber) || nextPosition + 1,
+                stage: 'EXTRACTED',
+                data: data as any,
+              },
+            });
+            nextPosition += 1;
+            publish(id, 'draft', draftView(createdDraft));
+          }
+          await prisma.questionScanJob.update({
+            where: { id },
+            data: { result: { scope, warnings } as any, heartbeatAt: new Date() },
+          });
+        }
+
+        const pendingDrafts = await prisma.questionScanDraft.findMany({
+          where: { jobId: id, pageIndex, stage: { notIn: ['READY', 'FAILED', 'IMPORTED'] } },
+          orderBy: { position: 'asc' },
+        });
+        for (let i = 0; i < pendingDrafts.length; i += 1) {
+          const draft = await prisma.questionScanDraft.findUnique({ where: { id: pendingDrafts[i].id } });
+          if (!draft || ['READY', 'FAILED', 'IMPORTED'].includes(draft.stage)) continue;
+          const baseProgress = 10 + Math.round((pageIndex / totalPages) * 70);
+          await updateDraftRecord(draft, { stage: 'SOLVING', data: draft.data });
+          await setJobState(id, {
+            stage: `Solving question (page ${pageIndex + 1})`,
+            progress: Math.min(90, baseProgress + Math.round((i / Math.max(1, pendingDrafts.length)) * (70 / totalPages))),
+            message: 'Solving, verifying and explaining each question',
+            result: { scope, warnings },
+          });
+          let merged: any;
+          try {
+            const graded = await callSchool<any>('grade-question', {
               pageImage: page.dataUrl,
               pageIndex,
-              extracted: item,
+              extracted: draft.data,
               scope,
               topics: topicNames,
               existingQuestionTexts,
             });
-            graded = result ?? {};
-            if (Array.isArray((result as any)?.usage)) usage.push(...(result as any).usage);
+            if (Array.isArray(graded?.usage)) usage.push(...graded.usage);
+            merged = mergeGradedData(draft.data, graded);
           } catch (err: any) {
-            reviewNotes.push(`AI review failed: ${err?.message ?? 'unknown error'}. Please review carefully.`);
+            const initial = draft.data as any;
+            merged = {
+              ...initial,
+              needsReview: true,
+              reviewNotes: Array.from(
+                new Set([...(Array.isArray(initial.reviewNotes) ? initial.reviewNotes : []), `AI review failed: ${err?.message ?? 'unknown error'}. Please review carefully.`]),
+              ),
+            };
           }
-          const questionTypeRaw = String(graded.questionType ?? item.questionType ?? 'Objective').toLowerCase();
-          const questionType =
-            scope.questionTypesAllowed.find((type) => type.toLowerCase() === questionTypeRaw) ??
-            scope.questionTypesAllowed[0] ??
-            'Objective';
-          const options = Array.isArray(graded.options) && graded.options.length
-            ? graded.options.map(String)
-            : Array.isArray(item.options)
-              ? item.options.map(String)
-              : [];
-          const rawAnswer = graded.answerIndex ?? item.answerIndex;
-          const answerIndex =
-            questionType === 'Objective' && Number.isInteger(Number(rawAnswer)) && options.length
-              ? Math.max(0, Math.min(options.length - 1, Number(rawAnswer)))
-              : null;
-          const topicSuggestion = String(graded.topicSuggestion ?? item.topic ?? '').trim().slice(0, 120);
-          const difficultyRaw = String(graded.difficulty ?? item.difficulty ?? 'Medium').toLowerCase();
-          const difficulty = difficultyRaw === 'easy' ? 'Easy' : difficultyRaw === 'hard' ? 'Hard' : 'Medium';
-          const notes = [...reviewNotes, ...(Array.isArray(graded.reviewNotes) ? graded.reviewNotes : []), ...(Array.isArray(graded.warnings) ? graded.warnings : [])];
-          if (item.diagramMissing) notes.push('The question refers to a diagram that was not detected — upload or crop it in the preview.');
-          if (!options.length && questionType === 'Objective') notes.push('No options were detected — add options and mark the correct answer.');
-          drafts.push({
-            id: randomUUID(),
-            pageIndex,
-            sourceQuestionNumber: qIndex + 1,
-            questionType,
-            question: String(graded.question ?? item.question).trim(),
-            options,
-            answerIndex,
-            modelAnswer: String(graded.modelAnswer ?? item.modelAnswer ?? '').trim(),
-            explanation: String(graded.explanation ?? item.explanation ?? '').trim(),
-            diagramUrl: item.diagramDataUrl ?? null,
-            diagramDescription: String(item.diagramDescription ?? '').trim(),
-            topic: topicSuggestion,
-            topicId: null,
-            difficulty,
-            status: 'DRAFT',
-            confidence: Number.isFinite(Number(graded.confidence)) ? Number(graded.confidence) : Number(item.confidence ?? 0) || undefined,
-            needsReview: Boolean(graded.needsReview ?? item.needsReview) || notes.length > 0 || (questionType === 'Objective' && (!options.length || answerIndex === null)),
-            reviewNotes: Array.from(new Set(notes.filter(Boolean))),
-          });
-          await setJob(id, {
-            result: { questions: drafts, scope, warnings },
-            progress: Math.min(92, 5 + Math.round(((pageIndex + (qIndex + 1) / Math.max(1, extracted.length)) / totalPages) * 85)),
+          await updateDraftRecord(draft, { stage: 'READY', data: merged });
+          await prisma.questionScanJob.update({
+            where: { id },
+            data: { result: { scope, warnings } as any, usage: usage as any, heartbeatAt: new Date() },
           });
         }
       }
 
+      const drafts = await prisma.questionScanDraft.findMany({ where: { jobId: id } });
       if (drafts.length === 0) {
         throw new Error(
           warnings.length
@@ -321,77 +545,226 @@ export const QuestionScanService = {
             : 'No questions were detected in the uploaded pages.',
         );
       }
-      await setJob(id, {
-        status: 'REVIEW_READY',
-        stage: 'Ready for review',
-        progress: 100,
-        message: `${drafts.length} question${drafts.length === 1 ? '' : 's'} extracted — review and import`,
-        result: { questions: drafts, scope, warnings },
-        usage,
-      });
+      const remaining = drafts.filter((draft) => draft.stage !== 'IMPORTED');
+      if (remaining.length === 0) {
+        await prisma.questionScanJob.update({
+          where: { id },
+          data: {
+            status: 'IMPORTED',
+            stage: 'Imported',
+            progress: 100,
+            message: `All ${drafts.length} question${drafts.length === 1 ? '' : 's'} added to the Question Bank.`,
+            result: { scope, warnings } as any,
+            usage: usage as any,
+            error: null,
+            heartbeatAt: new Date(),
+          },
+        });
+      } else {
+        await setJobState(id, {
+          status: 'REVIEW_READY',
+          stage: 'Ready for review',
+          progress: 100,
+          message: `${remaining.length} question${remaining.length === 1 ? '' : 's'} ready to review — you can add them now`,
+          result: { scope, warnings },
+          usage,
+          error: null,
+        });
+      }
+      const finalJob = await prisma.questionScanJob.findUnique({ where: { id } });
+      if (finalJob) publish(id, 'job', jobSummary(finalJob));
     } catch (err: any) {
-      await setJob(id, {
-        status: 'FAILED',
-        stage: 'Failed',
-        error: String(err?.message ?? err ?? 'Scan failed'),
-        message: 'Scan failed',
-      }).catch(() => {});
+      await prisma.questionScanJob
+        .update({
+          where: { id },
+          data: {
+            status: 'FAILED',
+            stage: 'Failed',
+            error: String(err?.message ?? err ?? 'Scan failed'),
+            message: 'Scan failed',
+            heartbeatAt: new Date(),
+          },
+        })
+        .then((job) => publish(id, 'job', jobSummary(job)))
+        .catch(() => {});
+    } finally {
+      runningJobs.delete(id);
+      try {
+        await finalizeJobIfDone(id);
+      } catch {
+        /* ignore */
+      }
     }
   },
 
-  async importQuestions(id: string, input: any) {
-    const job = await prisma.questionScanJob.findUnique({ where: { id } });
+  async importDrafts(jobId: string, input: any) {
+    const job = await prisma.questionScanJob.findUnique({
+      where: { id: jobId },
+      include: { drafts: true },
+    });
     if (!job) throw { status: 404, message: 'Scan job not found.' };
-    if (job.status !== 'REVIEW_READY') {
-      throw { status: 400, message: 'This scan is not ready for import.' };
-    }
-    const items: any[] = Array.isArray(input?.questions) ? input.questions : [];
-    if (items.length === 0) throw { status: 400, message: 'Select at least one question to add.' };
+    if (job.status === 'IMPORTED') throw { status: 400, message: 'This scan has already been fully imported.' };
+    if (job.status === 'FAILED') throw { status: 400, message: 'This scan failed. Retry it before importing questions.' };
+
+    const entries: any[] = Array.isArray(input?.drafts)
+      ? input.drafts
+      : Array.isArray(input?.questions)
+        ? input.questions
+        : [];
+    if (entries.length === 0) throw { status: 400, message: 'Select at least one question to add.' };
     const created: string[] = [];
-    const failed: Array<{ index: number; message: string }> = [];
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
+    const failed: Array<{ index: number; id?: string; message: string }> = [];
+    const byId = new Map(job.drafts.map((draft) => [draft.id, draft]));
+    const scope = metaFromResult(job.result).scope ?? {};
+    const isWaec = scope.examTypeSlug === 'waec';
+
+    let orderBase = await prisma.question.count({
+      where: { examTypeId: job.examTypeId, examYearId: job.examYearId, subjectId: job.subjectId },
+    });
+
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      let draft: any = null;
+      let data: any = null;
+      let draftId: string | undefined;
+      if (entry?.id && entries.some((item) => item?.data || byId.has(String(item?.id)))) {
+        draftId = String(entry.id);
+        draft = byId.get(draftId);
+        if (!draft) {
+          failed.push({ index, id: draftId, message: 'Draft not found.' });
+          continue;
+        }
+        if (draft.stage === 'IMPORTED' || draft.importedQuestionId) {
+          failed.push({ index, id: draftId, message: 'This question was already added.' });
+          continue;
+        }
+        if (draft.stage !== 'READY') {
+          failed.push({ index, id: draftId, message: 'This question is still being processed.' });
+          continue;
+        }
+        data = { ...(draft.data as any), ...(entry?.data && typeof entry.data === 'object' ? entry.data : entry) };
+      } else {
+        data = entry && typeof entry === 'object' ? entry : {};
+        if (data?.id && byId.has(String(data.id))) {
+          // Legacy payload containing a draft id directly.
+          draftId = String(data.id);
+          draft = byId.get(draftId);
+          if (draft) {
+            if (draft.stage === 'IMPORTED') {
+              failed.push({ index, id: draftId, message: 'This question was already added.' });
+              continue;
+            }
+            data = { ...(draft.data as any), ...data };
+          }
+        }
+      }
+
       try {
-        const isObjective = String(item?.questionType ?? 'Objective').toLowerCase() === 'objective';
-        const body: any = {
+        const format = normalizeQuestionFormat(data.questionFormat ?? data.questionType);
+        if ((format === 'THEORY' || format === 'PRACTICAL') && !isWaec) {
+          throw { status: 400, message: 'Theory and Practical questions are only available for WAEC.' };
+        }
+        if (!String(data.question ?? '').trim()) throw { status: 400, message: 'Question text is required.' };
+        const isChoice = format === 'MCQ_SINGLE' || format === 'MCQ_MULTIPLE';
+        const payload: any = {
           examTypeId: job.examTypeId,
           examYearId: job.examYearId,
           subjectId: job.subjectId,
-          questionType: item?.questionType ?? 'Objective',
-          topicId: item?.topicId || undefined,
-          topic: item?.topicId ? undefined : item?.topic ?? '',
-          question: item?.question,
-          options: isObjective ? item?.options : [],
-          answerIndex: isObjective ? item?.answerIndex : null,
-          modelAnswer: isObjective ? '' : item?.modelAnswer ?? '',
-          explanation: item?.explanation ?? '',
-          difficulty: item?.difficulty ?? 'Medium',
-          status: ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(item?.status ?? '').toUpperCase())
-            ? String(item.status).toUpperCase()
+          questionFormat: format,
+          question: String(data.question ?? '').trim(),
+          options: isChoice && Array.isArray(data.options) ? data.options.map((option: any) => String(option ?? '').trim()) : [],
+          answerIndex: format === 'MCQ_SINGLE' ? data.answerIndex : null,
+          answerConfig: format === 'MCQ_MULTIPLE' || format === 'FILL_BLANK' ? data.answerConfig ?? null : null,
+          modelAnswer: format === 'THEORY' || format === 'PRACTICAL' ? String(data.modelAnswer ?? '') : '',
+          explanation: String(data.explanation ?? ''),
+          topicIds: Array.isArray(data.topicIds) ? data.topicIds.map(String) : [],
+          newTopics: Array.isArray(data.newTopics) ? data.newTopics.map(String) : [],
+          sharedContentId: data.sharedContentId || null,
+          difficulty: data.difficulty ?? 'Medium',
+          status: ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(data.status ?? '').toUpperCase())
+            ? String(data.status).toUpperCase()
             : 'DRAFT',
-          diagramUrl: item?.diagramUrl || null,
-          order: Number.isFinite(Number(item?.order)) ? Number(item.order) : index,
+          diagramUrl: data.diagramUrl || null,
+          order: orderBase + index,
         };
-        const row = await QuestionsService.create(body);
+        const row = await QuestionsService.create(payload);
         created.push(row.id);
+        orderBase += 1;
+        if (draft) {
+          const updated = await updateDraftRecord(draft, { stage: 'IMPORTED' });
+          await prisma.questionScanDraft.update({
+            where: { id: updated.id },
+            data: { importedQuestionId: row.id },
+          });
+          publish(jobId, 'draft', draftView({ ...updated, importedQuestionId: row.id }));
+        }
       } catch (err: any) {
-        failed.push({ index, message: err?.message ?? 'Could not add question.' });
+        failed.push({ index, id: draftId, message: err?.message ?? 'Could not add question.' });
       }
     }
-    if (failed.length === 0 && created.length > 0) {
-      await prisma.questionScanJob.update({
-        where: { id },
-        data: { status: 'IMPORTED', stage: 'Imported', message: `${created.length} question${created.length === 1 ? '' : 's'} added` },
+
+    if (created.length > 0) {
+      const remaining = await prisma.questionScanDraft.count({
+        where: { jobId, stage: { not: 'IMPORTED' } },
       });
-      await prisma.questionScanPage.deleteMany({ where: { jobId: id } });
-    } else if (created.length > 0) {
-      await prisma.questionScanJob.update({
-        where: { id },
-        data: {
-          message: `${created.length} added, ${failed.length} could not be added — fix the highlighted items and try again`,
-        },
+      if (remaining === 0) {
+        const updatedJob = await prisma.questionScanJob.update({
+          where: { id: jobId },
+          data: {
+            status: 'IMPORTED',
+            stage: 'Imported',
+            progress: 100,
+            message: `All questions added to the Question Bank.`,
+            heartbeatAt: new Date(),
+          },
+        });
+        publish(jobId, 'job', jobSummary(updatedJob));
+      } else {
+        const updatedJob = await prisma.questionScanJob.update({
+          where: { id: jobId },
+          data: {
+            ...(job.status === 'PROCESSING' ? {} : { status: 'REVIEW_READY' as const, stage: 'Review in progress' }),
+            message: `${created.length} added · ${remaining} remaining`,
+            heartbeatAt: new Date(),
+          },
+        });
+        publish(jobId, 'job', jobSummary(updatedJob));
+      }
+    }
+    return { created, failed, createdCount: created.length, remaining: await prisma.questionScanDraft.count({ where: { jobId, stage: { not: 'IMPORTED' } } }) };
+  },
+
+  /** Resume queued jobs and jobs abandoned by a server restart. */
+  async resumeStale() {
+    const cutoff = new Date(Date.now() - 45_000);
+    const jobs = await prisma.questionScanJob.findMany({
+      where: {
+        OR: [
+          { status: 'QUEUED' },
+          { status: 'PROCESSING', OR: [{ heartbeatAt: null }, { heartbeatAt: { lt: cutoff } }] },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      take: 5,
+      select: { id: true },
+    });
+    for (const job of jobs) {
+      if (runningJobs.has(job.id)) continue;
+      void QuestionScanService.process(job.id).catch((err) => {
+        console.error('[Elearn scan resume error]', job.id, err?.message ?? err);
       });
     }
-    return { created, failed, createdCount: created.length };
+  },
+
+  startWorker() {
+    if (workerStarted) return;
+    workerStarted = true;
+    const safeTick = () => {
+      if (process.env.NODE_ENV === 'test') return;
+      void QuestionScanService.resumeStale().catch(() => {});
+    };
+    setTimeout(safeTick, 2_000);
+    const timer = setInterval(safeTick, 15_000);
+    if (typeof timer.unref === 'function') timer.unref();
   },
 };

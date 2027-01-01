@@ -15,7 +15,17 @@ import {
   serializeQuestion,
   serializeSubject,
 } from '../../utils/serializers';
-import { resolveTopicId, SettingsService } from '../content/content.service';
+import { resolveTopicIds, SettingsService } from '../content/content.service';
+import {
+  broadTypeForFormat,
+  displayQuestionFormat,
+  gradeQuestionAnswer,
+  isAutoGraded,
+  isObjectiveFormat,
+  normalizeQuestionFormat,
+  prepareAnswerConfig,
+  stripMarkdownForSearch,
+} from '../../utils/question-format';
 import {
   pagedMeta,
   parsePaging,
@@ -28,8 +38,25 @@ const questionInclude = {
   subject: true,
   examType: true,
   examYear: true,
-  topic: true,
+  sharedContent: true,
+  topics: { include: { topic: true } },
 } as const;
+
+const resolveSharedContentId = async (
+  input: any,
+  subjectId: string,
+  existingId?: string | null,
+): Promise<string | null> => {
+  if (input?.sharedContentId === undefined) return existingId ?? null;
+  const raw = input.sharedContentId;
+  if (raw === null || raw === '') return null;
+  const shared = await prisma.sharedContent.findUnique({ where: { id: String(raw) } });
+  if (!shared) throw { status: 400, message: 'Selected shared question was not found.' };
+  if (shared.subjectId !== subjectId) {
+    throw { status: 400, message: 'Shared question belongs to a different subject.' };
+  }
+  return shared.id;
+};
 
 const examInclude = {
   questions: {
@@ -370,31 +397,69 @@ const normalizeOptions = (options: unknown): string[] => {
 const normalizeQuestionPayload = (input: any, examType: any, existing?: any) => {
   const questionText = String(input?.question ?? existing?.question ?? '').trim();
   if (questionText.length < 2) throw { status: 400, message: 'Question text is required.' };
+  if (questionText.length > 12000) throw { status: 400, message: 'Question text is too long (max 12,000 characters).' };
 
-  const questionType = enumQuestionType(input?.questionType ?? existing?.questionType);
+  const existingFormat = existing
+    ? normalizeQuestionFormat(existing.questionFormat, existing.questionType)
+    : undefined;
+  const questionFormat =
+    input?.questionFormat !== undefined
+      ? normalizeQuestionFormat(input.questionFormat, input?.questionType)
+      : input?.questionType !== undefined
+        ? normalizeQuestionFormat(input.questionType, input.questionType)
+        : existingFormat ?? 'MCQ_SINGLE';
+  const questionType = broadTypeForFormat(questionFormat);
+
   if (questionType !== 'OBJECTIVE' && examType.slug !== 'waec') {
     throw { status: 400, message: 'Theory and Practical questions are only available for WAEC.' };
   }
 
   let options: string[] = [];
   let answerIndex: number | null = null;
+  let answerConfig: any = null;
   let modelAnswer = String(input?.modelAnswer ?? existing?.modelAnswer ?? '').trim();
 
-  if (questionType === 'OBJECTIVE') {
+  if (questionFormat === 'MCQ_SINGLE') {
     options = normalizeOptions(input?.options ?? (Array.isArray(existing?.options) ? existing.options : []));
     const rawIndex = Math.round(Number(input?.answerIndex ?? input?.answer ?? existing?.answerIndex));
     if (!Number.isInteger(rawIndex) || rawIndex < 0 || rawIndex >= options.length) {
       throw { status: 400, message: 'Choose the correct answer option.' };
     }
     answerIndex = rawIndex;
+    answerConfig = null;
     modelAnswer = '';
+  } else if (questionFormat === 'MCQ_MULTIPLE') {
+    options = normalizeOptions(input?.options ?? (Array.isArray(existing?.options) ? existing.options : []));
+    answerIndex = null;
+    modelAnswer = '';
+    const rawConfig = input?.answerConfig !== undefined ? input.answerConfig : existing?.answerConfig;
+    answerConfig = prepareAnswerConfig({
+      format: questionFormat,
+      question: questionText,
+      options,
+      rawConfig,
+    });
+  } else if (questionFormat === 'FILL_BLANK') {
+    options = [];
+    answerIndex = null;
+    modelAnswer = '';
+    const rawConfig = input?.answerConfig !== undefined ? input.answerConfig : existing?.answerConfig;
+    answerConfig = prepareAnswerConfig({
+      format: questionFormat,
+      question: questionText,
+      options: [],
+      rawConfig,
+    });
   } else {
     options = [];
     answerIndex = null;
+    answerConfig = null;
   }
 
   return {
-    questionType,
+    questionType: questionType as any,
+    questionFormat: questionFormat as any,
+    answerConfig: answerConfig as any,
     question: questionText,
     options,
     answerIndex,
@@ -433,18 +498,28 @@ export const QuestionsService = {
     }
     const typeRaw = String(query.questionType ?? '').toUpperCase();
     if (['OBJECTIVE', 'THEORY', 'PRACTICAL'].includes(typeRaw)) where.questionType = typeRaw;
+    const formatRaw = String(query.questionFormat ?? '').trim().toUpperCase();
+    if (['MCQ_SINGLE', 'MCQ_MULTIPLE', 'FILL_BLANK', 'THEORY', 'PRACTICAL'].includes(formatRaw)) {
+      where.questionFormat = formatRaw;
+    }
     const difficultyRaw = String(query.difficulty ?? '').toUpperCase();
     if (['EASY', 'MEDIUM', 'HARD'].includes(difficultyRaw)) where.difficulty = difficultyRaw;
     const statusRaw = String(query.status ?? '').toUpperCase();
     if (['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(statusRaw)) where.status = statusRaw;
-    if (query.topicId) where.topicId = String(query.topicId);
-    else if (query.topic) where.topic = { name: { contains: String(query.topic), mode: 'insensitive' } };
+    if (query.topicId) where.topics = { some: { topicId: String(query.topicId) } };
+    else if (query.topic) {
+      where.topics = { some: { topic: { name: { contains: String(query.topic), mode: 'insensitive' } } } };
+    }
+    if (query.sharedContentId !== undefined && query.sharedContentId !== '') {
+      where.sharedContentId = String(query.sharedContentId) === 'none' ? null : String(query.sharedContentId);
+    }
     const q = String(query.q ?? '').trim();
     if (q) {
       where.OR = [
         { question: { contains: q, mode: 'insensitive' } },
         { explanation: { contains: q, mode: 'insensitive' } },
-        { topic: { name: { contains: q, mode: 'insensitive' } } },
+        { topics: { some: { topic: { name: { contains: q, mode: 'insensitive' } } } } },
+        { sharedContent: { title: { contains: q, mode: 'insensitive' } } },
       ];
     }
     if (wantsPagination(query)) {
@@ -485,14 +560,16 @@ export const QuestionsService = {
     const examYear = await resolveExamYear(input, examType.id);
     const subject = await resolveSubject(input);
     const payload = normalizeQuestionPayload(input, examType);
-    const topicId = await resolveTopicId(input, subject.id);
+    const topicIds = await resolveTopicIds(input, subject.id);
+    const sharedContentId = await resolveSharedContentId(input, subject.id);
     const row = await prisma.question.create({
       data: {
         ...payload,
-        topicId,
+        sharedContentId,
         examTypeId: examType.id,
         examYearId: examYear.id,
         subjectId: subject.id,
+        topics: topicIds.length ? { create: topicIds.map((topicId) => ({ topicId })) } : undefined,
       },
       include: questionInclude,
     });
@@ -515,18 +592,21 @@ export const QuestionsService = {
         ? await resolveSubject(input)
         : existing.subject;
     const payload = normalizeQuestionPayload(input, examType, existing);
-    const topicId =
-      input?.topicId !== undefined || input?.topic !== undefined
-        ? await resolveTopicId(input, subject.id)
-        : existing.topicId;
+    const existingTopicIds = (existing.topics ?? []).map((link: any) => String(link.topicId));
+    const topicIds = await resolveTopicIds(input, subject.id, existingTopicIds);
+    const sharedContentId = await resolveSharedContentId(input, subject.id, existing.sharedContentId);
     const row = await prisma.question.update({
       where: { id },
       data: {
         ...payload,
-        topicId,
+        sharedContentId,
         examTypeId: examType.id,
         examYearId: examYear.id,
         subjectId: subject.id,
+        topics: {
+          deleteMany: {},
+          create: topicIds.map((topicId) => ({ topicId })),
+        },
       },
       include: questionInclude,
     });
@@ -573,11 +653,21 @@ export const QuestionsService = {
       const res = await prisma.question.updateMany({ where: { id: { in: ids } }, data: { difficulty: difficulty as any } });
       return { succeeded: ids, failed: [], updated: res.count };
     }
-    if (action === 'topic') {
-      const rawTopic = input?.topicId;
-      const topicId = rawTopic === null || rawTopic === '' ? null : String(rawTopic ?? '');
-      const topic = topicId ? await prisma.topic.findUnique({ where: { id: topicId } }) : null;
-      if (topicId && !topic) throw { status: 400, message: 'Selected topic was not found.' };
+    if (action === 'topic' || action === 'topics') {
+      const rawList = Array.isArray(input?.topicIds)
+        ? input.topicIds
+        : input?.topicId !== undefined
+          ? input.topicId === null || input.topicId === ''
+            ? []
+            : [input.topicId]
+          : Array.isArray(input?.topics)
+            ? input.topics
+            : [];
+      const topicIds = Array.from(new Set(rawList.map((value: any) => String(value ?? '')).filter(Boolean))) as string[];
+      const targetTopics = topicIds.length
+        ? await prisma.topic.findMany({ where: { id: { in: topicIds } } })
+        : [];
+      if (targetTopics.length !== topicIds.length) throw { status: 400, message: 'One of the selected topics was not found.' };
       const failed: Array<{ id: string; message: string }> = [];
       const succeeded: string[] = [];
       for (const id of ids) {
@@ -586,16 +676,180 @@ export const QuestionsService = {
           failed.push({ id, message: 'Question not found.' });
           continue;
         }
-        if (topic && question.subjectId !== topic.subjectId) {
-          failed.push({ id, message: 'Question belongs to a different subject than this topic.' });
+        if (targetTopics.some((topic) => topic.subjectId !== question.subjectId)) {
+          failed.push({ id, message: 'Question belongs to a different subject than a selected topic.' });
           continue;
         }
-        await prisma.question.update({ where: { id }, data: { topicId } });
+        await prisma.$transaction([
+          prisma.questionTopic.deleteMany({ where: { questionId: id } }),
+          ...(topicIds.length
+            ? [prisma.questionTopic.createMany({ data: topicIds.map((topicId) => ({ questionId: id, topicId })) })]
+            : []),
+        ]);
+        succeeded.push(id);
+      }
+      return { succeeded, failed };
+    }
+    if (action === 'shared') {
+      const rawShared = input?.sharedContentId;
+      const sharedContentId = rawShared === null || rawShared === '' ? null : String(rawShared ?? '');
+      const shared = sharedContentId
+        ? await prisma.sharedContent.findUnique({ where: { id: sharedContentId } })
+        : null;
+      if (sharedContentId && !shared) throw { status: 400, message: 'Selected shared question was not found.' };
+      const failed: Array<{ id: string; message: string }> = [];
+      const succeeded: string[] = [];
+      for (const id of ids) {
+        const question = await prisma.question.findUnique({ where: { id }, select: { id: true, subjectId: true } });
+        if (!question) {
+          failed.push({ id, message: 'Question not found.' });
+          continue;
+        }
+        if (shared && question.subjectId !== shared.subjectId) {
+          failed.push({ id, message: 'Question belongs to a different subject than this shared question.' });
+          continue;
+        }
+        await prisma.question.update({ where: { id }, data: { sharedContentId } });
         succeeded.push(id);
       }
       return { succeeded, failed };
     }
     throw { status: 400, message: 'Unsupported bulk action.' };
+  },
+
+  /**
+   * Copy or move selected questions to another exam type/year (same subject).
+   * Topics, shared-content links, formats and answer configs are preserved.
+   */
+  async transfer(input: any) {
+    const ids: string[] = Array.from(
+      new Set((Array.isArray(input?.ids) ? input.ids : []).map((value: any) => String(value ?? '')).filter(Boolean)),
+    );
+    if (ids.length === 0) throw { status: 400, message: 'Select at least one question.' };
+    if (ids.length > 200) throw { status: 400, message: 'Select 200 questions or fewer at a time.' };
+    const mode = String(input?.mode ?? 'copy').trim().toLowerCase() === 'move' ? 'move' : 'copy';
+    const targetExamType = await resolveExamType(
+      input?.targetExamTypeId ?? input?.examTypeId ?? input?.targetExamType,
+    );
+    const targetYear = await resolveExamYear(
+      {
+        examYearId: input?.targetExamYearId ?? input?.targetYearId,
+        year: input?.targetYear ?? input?.year,
+      },
+      targetExamType.id,
+    );
+    const statusOverrideRaw = String(input?.status ?? 'keep').trim().toUpperCase();
+    const statusOverride = ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(statusOverrideRaw)
+      ? (statusOverrideRaw as ContentStatusValue)
+      : null;
+
+    const rows = await prisma.question.findMany({
+      where: { id: { in: ids } },
+      include: questionInclude,
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+    });
+    if (rows.length === 0) throw { status: 404, message: 'None of the selected questions were found.' };
+
+    const subjectIds = Array.from(new Set(rows.map((row) => row.subjectId)));
+    const existingTarget = await prisma.question.findMany({
+      where: {
+        examTypeId: targetExamType.id,
+        examYearId: targetYear.id,
+        subjectId: { in: subjectIds },
+      },
+      select: { id: true, subjectId: true, question: true, order: true },
+    });
+    const seenTexts = new Set(
+      existingTarget.map((row) => stripMarkdownForSearch(row.question).toLowerCase()).filter(Boolean),
+    );
+    const nextOrder = new Map<string, number>();
+    for (const subjectId of subjectIds) {
+      const max = existingTarget
+        .filter((row) => row.subjectId === subjectId)
+        .reduce((acc, row) => Math.max(acc, Number(row.order) || 0), -1);
+      nextOrder.set(subjectId, max + 1);
+    }
+
+    const created: string[] = [];
+    const moved: string[] = [];
+    const skipped: Array<{ id: string; reason: string }> = [];
+    const failed: Array<{ id: string; message: string }> = [];
+
+    for (const row of rows) {
+      const format = normalizeQuestionFormat(row.questionFormat, row.questionType);
+      if (broadTypeForFormat(format) !== 'OBJECTIVE' && targetExamType.slug !== 'waec') {
+        failed.push({
+          id: row.id,
+          message: `${displayQuestionFormat(format)} questions can only be moved to WAEC.`,
+        });
+        continue;
+      }
+      const normalizedText = stripMarkdownForSearch(row.question).toLowerCase();
+      const sameScope = row.examTypeId === targetExamType.id && row.examYearId === targetYear.id;
+      if (normalizedText && (seenTexts.has(normalizedText) || sameScope)) {
+        skipped.push({
+          id: row.id,
+          reason: sameScope ? 'Question is already in the selected year.' : 'Duplicate question already exists in the target year.',
+        });
+        continue;
+      }
+      const order = nextOrder.get(row.subjectId) ?? 0;
+      nextOrder.set(row.subjectId, order + 1);
+      const topicIds = (row.topics ?? []).map((link: any) => link.topicId);
+      try {
+        if (mode === 'move') {
+          await prisma.question.update({
+            where: { id: row.id },
+            data: {
+              examTypeId: targetExamType.id,
+              examYearId: targetYear.id,
+              order,
+              ...(statusOverride ? { status: statusOverride } : {}),
+            },
+          });
+          moved.push(row.id);
+        } else {
+          const copy = await prisma.question.create({
+            data: {
+              examTypeId: targetExamType.id,
+              examYearId: targetYear.id,
+              subjectId: row.subjectId,
+              questionType: row.questionType,
+              questionFormat: row.questionFormat,
+              answerConfig: (row.answerConfig ?? undefined) as any,
+              sharedContentId: row.sharedContentId,
+              question: row.question,
+              options: (row.options ?? []) as any,
+              answerIndex: row.answerIndex,
+              modelAnswer: row.modelAnswer,
+              explanation: row.explanation,
+              diagramUrl: row.diagramUrl,
+              difficulty: row.difficulty,
+              status: statusOverride ?? row.status,
+              order,
+              topics: topicIds.length ? { create: topicIds.map((topicId) => ({ topicId })) } : undefined,
+            },
+          });
+          created.push(copy.id);
+        }
+        if (normalizedText) seenTexts.add(normalizedText);
+      } catch (err: any) {
+        failed.push({ id: row.id, message: err?.message ?? 'Transfer failed.' });
+      }
+    }
+    return {
+      mode,
+      targetExamType: { id: targetExamType.id, slug: targetExamType.slug, name: targetExamType.name },
+      targetYear: { id: targetYear.id, year: targetYear.year },
+      created,
+      moved,
+      skipped,
+      failed,
+      createdCount: created.length,
+      movedCount: moved.length,
+      skippedCount: skipped.length,
+      failedCount: failed.length,
+    };
   },
 
   async bankSubjects(query: any = {}) {
@@ -948,7 +1202,7 @@ const pickQuestions = (
 const serializeCbtResult = (
   session: any,
   questions: any[],
-  answers: Record<string, number>,
+  answers: Record<string, any>,
 ) => ({
   id: session.id,
   sessionId: session.id,
@@ -990,9 +1244,7 @@ const cbtSessionInclude = {
   questions: {
     orderBy: { order: 'asc' as const },
     include: {
-      question: {
-        include: { subject: true, examType: true, examYear: true },
-      },
+      question: { include: questionInclude },
     },
   },
 } as const;
@@ -1016,19 +1268,14 @@ const gradeSession = async (
   opts: { expired?: boolean; timeSpentSec?: unknown } = {},
 ) => {
   const links = session.questions ?? [];
-  const answers: Record<string, number> = {};
+  const answers: Record<string, any> = {};
+  let score = 0;
   for (const link of links) {
     const question = link.question;
-    const optionCount = Array.isArray(question.options) ? question.options.length : 0;
-    const value = Number(rawAnswers[question.id]);
-    if (Number.isInteger(value) && value >= 0 && value < optionCount) {
-      answers[question.id] = value;
-    }
+    const graded = gradeQuestionAnswer(question, rawAnswers[question.id]);
+    if (graded.answered) answers[question.id] = graded.normalized;
+    if (graded.correct) score += 1;
   }
-  const score = links.reduce(
-    (sum: number, link: any) => sum + (answers[link.questionId] === link.question.answerIndex ? 1 : 0),
-    0,
-  );
   const total = links.length;
   const percent = total ? Math.round((score / total) * 100) : 0;
   const maxTime = session.durationMins * 60;
@@ -1166,10 +1413,10 @@ export const CbtService = {
         status: 'PUBLISHED',
       };
       if (difficulty) where.difficulty = difficulty;
-      if (topic) where.topic = { contains: topic, mode: 'insensitive' };
+      if (topic) where.topics = { some: { topic: { name: { contains: topic, mode: 'insensitive' } } } };
       const pool = await prisma.question.findMany({
         where,
-        select: { id: true, examYearId: true },
+        select: { id: true, examYearId: true, sharedContentId: true },
         orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
       });
       const enriched = pool
@@ -1184,7 +1431,21 @@ export const CbtService = {
           message: `${request.subject.name}: ${err?.message ?? 'Not enough questions for the selected filters.'}`,
         };
       }
-      selectedQuestionIds.push({ subjectId: request.subject.id, questionIds: picked });
+      // Keep questions that share the same stimulus / passage together.
+      const sharedById = new Map(pool.map((row) => [row.id, row.sharedContentId]));
+      const grouped: string[] = [];
+      const emittedGroups = new Set<string>();
+      for (const id of picked) {
+        const sharedId = sharedById.get(id);
+        if (!sharedId) {
+          grouped.push(id);
+          continue;
+        }
+        if (emittedGroups.has(sharedId)) continue;
+        emittedGroups.add(sharedId);
+        grouped.push(...picked.filter((otherId) => sharedById.get(otherId) === sharedId));
+      }
+      selectedQuestionIds.push({ subjectId: request.subject.id, questionIds: grouped });
     }
 
     const ordered = selectedQuestionIds.flatMap((group) =>
@@ -1300,6 +1561,7 @@ export const CbtService = {
           order: link.order,
           subjectId: link.subjectId,
           chosenOption: link.chosenOption,
+          savedAnswer: ((session.answers ?? {}) as Record<string, any>)[link.questionId] ?? null,
           flagged: link.flagged,
         }),
       ),
@@ -1317,15 +1579,12 @@ export const CbtService = {
     }
     const rawAnswers = input?.answers && typeof input.answers === 'object' ? input.answers : {};
     const linksByQuestion = new Map(session.questions.map((link: any) => [link.questionId, link]));
-    const answers: Record<string, number> = {};
+    const answers: Record<string, any> = {};
     for (const [questionId, raw] of Object.entries(rawAnswers)) {
       const link: any = linksByQuestion.get(questionId);
       if (!link) continue;
-      const value = Number(raw);
-      const optionCount = Array.isArray(link.question.options) ? link.question.options.length : 0;
-      if (Number.isInteger(value) && value >= 0 && value < optionCount) {
-        answers[questionId] = value;
-      }
+      const graded = gradeQuestionAnswer(link.question, raw);
+      if (graded.answered) answers[questionId] = graded.normalized;
     }
     const flaggedIds = new Set(
       Array.isArray(input?.flagged) ? input.flagged.map((item: any) => String(item)) : [],
@@ -1336,7 +1595,7 @@ export const CbtService = {
         prisma.cbtSessionQuestion.update({
           where: { sessionId_questionId: { sessionId: session.id, questionId: link.questionId } },
           data: {
-            chosenOption: answers[link.questionId] ?? null,
+            chosenOption: typeof answers[link.questionId] === 'number' ? answers[link.questionId] : null,
             flagged: flaggedIds.has(link.questionId),
           },
         }),
@@ -1393,23 +1652,13 @@ export const gradePracticeAttempt = async (
   if (questions.length === 0) throw { status: 400, message: 'This practice set has no questions yet.' };
 
   const rawAnswers = (raw?.answers && typeof raw.answers === 'object' ? raw.answers : {}) as Record<string, unknown>;
-  const answers: Record<string, number> = {};
+  const answers: Record<string, any> = {};
+  let score = 0;
   for (const question of questions) {
-    const value = Number(rawAnswers[question.id]);
-    if (
-      question.questionType === 'OBJECTIVE' &&
-      Number.isInteger(value) &&
-      value >= 0 &&
-      value < (Array.isArray(question.options) ? question.options.length : 0)
-    ) {
-      answers[question.id] = value;
-    }
+    const graded = gradeQuestionAnswer(question, rawAnswers[question.id]);
+    if (graded.answered) answers[question.id] = graded.normalized;
+    if (graded.correct) score += 1;
   }
-  const score = questions.reduce(
-    (sum, question) =>
-      sum + (question.questionType === 'OBJECTIVE' && answers[question.id] === question.answerIndex ? 1 : 0),
-    0,
-  );
   const total = questions.length;
   const percent = total ? Math.round((score / total) * 100) : 0;
   const maxTime = exam.durationMins * 60;

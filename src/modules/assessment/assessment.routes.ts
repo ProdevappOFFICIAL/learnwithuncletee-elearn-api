@@ -9,7 +9,7 @@ import {
   QuestionsService,
 } from './assessment.service';
 import { listEnvelope } from '../../utils/pagination';
-import { QuestionScanService } from './question-scan.service';
+import { QuestionScanService, subscribeScanJob } from './question-scan.service';
 
 const router = Router();
 
@@ -128,6 +128,13 @@ router.post(
     res.json({ success: true, data: await QuestionsService.bulk(req.body ?? {}) });
   }),
 );
+router.post(
+  '/questions/transfer',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await QuestionsService.transfer(req.body ?? {}) });
+  }),
+);
 router.get(
   '/questions/:id',
   requirePermission('assessments.questions'),
@@ -175,10 +182,86 @@ router.post(
   }),
 );
 router.get(
+  '/question-scans',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await QuestionScanService.list(req.query) });
+  }),
+);
+router.get(
   '/question-scans/:id',
   requirePermission('assessments.questions'),
   wrap(async (req, res) => {
-    res.json({ success: true, data: await QuestionScanService.get(String(req.params.id)) });
+    res.json({
+      success: true,
+      data: await QuestionScanService.get(String(req.params.id), {
+        after: req.query.after ? String(req.query.after) : undefined,
+      }),
+    });
+  }),
+);
+router.get(
+  '/question-scans/:id/stream',
+  requirePermission('assessments.questions'),
+  async (req, res, next) => {
+    try {
+      const id = String(req.params.id);
+      const snapshot = await QuestionScanService.get(id);
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+      const send = (event: string, data: unknown) => {
+        try {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        } catch {
+          /* response closed */
+        }
+      };
+      send('snapshot', snapshot);
+      let closed = false;
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        unsubscribe();
+        clearInterval(heartbeat);
+      };
+      const unsubscribe = subscribeScanJob(id, (event) => {
+        send(event.type, event.data);
+        if (event.type === 'deleted') {
+          cleanup();
+          res.end();
+        }
+      });
+      const heartbeat = setInterval(() => {
+        if (!closed) {
+          try {
+            res.write(': ping\n\n');
+          } catch {
+            cleanup();
+          }
+        }
+      }, 15_000);
+      req.on('close', cleanup);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+router.patch(
+  '/question-scans/:id/drafts/:draftId',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      data: await QuestionScanService.updateDraft(
+        String(req.params.id),
+        String(req.params.draftId),
+        req.body ?? {},
+      ),
+    });
   }),
 );
 router.post(
@@ -195,7 +278,7 @@ router.post(
     res.json({
       success: true,
       message: 'Selected questions added.',
-      data: await QuestionScanService.importQuestions(String(req.params.id), req.body ?? {}),
+      data: await QuestionScanService.importDrafts(String(req.params.id), req.body ?? {}),
     });
   }),
 );

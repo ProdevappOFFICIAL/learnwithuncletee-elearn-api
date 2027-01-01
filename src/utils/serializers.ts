@@ -1,5 +1,12 @@
 /** Serializers map Prisma rows to the DTO shapes used by the Learnwithuncletee Elearn web app. */
 
+import {
+  displayQuestionFormat,
+  extractBlankIds,
+  normalizeQuestionFormat,
+  stripAnswerConfigForStudent,
+} from './question-format';
+
 export const splitParagraphs = (value?: string | null): string[] =>
   String(value ?? '')
     .split(/\r?\n\s*\r?\n/)
@@ -159,6 +166,20 @@ export const serializeTopic = (topic: any) => ({
   updatedAt: topic.updatedAt,
 });
 
+export const serializeSharedContent = (row: any) => ({
+  id: row.id,
+  subjectId: row.subjectId,
+  subjectSlug: row.subject?.slug ?? '',
+  subjectName: row.subject?.name ?? '',
+  title: row.title,
+  caption: row.caption ?? '',
+  body: row.body ?? '',
+  status: row.status,
+  questionCount: row._count?.questions ?? row.questionCount ?? 0,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt,
+});
+
 export const serializeLesson = (lesson: any, opts: { includeContent?: boolean } = {}) => ({
   id: lesson.id,
   slug: lesson.slug,
@@ -244,8 +265,36 @@ export const serializeExamType = (type: any) => ({
   updatedAt: type.updatedAt,
 });
 
+const questionTopics = (question: any) => {
+  const links = Array.isArray(question.topics) ? question.topics : [];
+  return links
+    .map((link: any) => link.topic ?? link)
+    .filter((topic: any) => topic && topic.id)
+    .map((topic: any) => ({
+      id: topic.id,
+      name: topic.name ?? '',
+      slug: topic.slug ?? '',
+    }));
+};
+
+const questionShared = (question: any) => {
+  const shared = question.sharedContent;
+  if (!shared || !shared.id) return null;
+  return {
+    id: shared.id,
+    title: shared.title ?? '',
+    caption: shared.caption ?? '',
+    body: shared.body ?? '',
+    status: shared.status ?? 'PUBLISHED',
+  };
+};
+
 export const serializeQuestion = (question: any, opts: { includeAnswer?: boolean } = {}) => {
   const options = Array.isArray(question.options) ? question.options.map(String) : [];
+  const format = normalizeQuestionFormat(question.questionFormat, question.questionType);
+  const topics = questionTopics(question);
+  const primary = topics[0];
+  const includeAnswer = opts.includeAnswer !== false;
   const base: Record<string, any> = {
     id: question.id,
     examTypeId: question.examTypeId,
@@ -259,9 +308,19 @@ export const serializeQuestion = (question: any, opts: { includeAnswer?: boolean
     subjectName: question.subject?.name ?? '',
     subjectIcon: question.subject?.icon ?? 'book-open',
     questionType: displayQuestionType(question.questionType),
-    topicId: question.topicId ?? null,
-    topic: question.topic?.name ?? '',
-    topicSlug: question.topic?.slug ?? '',
+    questionFormat: format,
+    questionFormatLabel: displayQuestionFormat(format),
+    answerConfig: includeAnswer
+      ? (question.answerConfig ?? null)
+      : stripAnswerConfigForStudent(format, question.answerConfig),
+    blankIds: format === 'FILL_BLANK' ? extractBlankIds(question.question) : [],
+    topicIds: topics.map((topic: any) => topic.id),
+    topics,
+    topicId: primary?.id ?? null,
+    topic: primary?.name ?? '',
+    topicSlug: primary?.slug ?? '',
+    sharedContentId: question.sharedContentId ?? null,
+    sharedContent: questionShared(question),
     question: question.question,
     options,
     diagramUrl: question.diagramUrl ?? null,
@@ -271,7 +330,7 @@ export const serializeQuestion = (question: any, opts: { includeAnswer?: boolean
     createdAt: question.createdAt,
     updatedAt: question.updatedAt,
   };
-  if (opts.includeAnswer !== false) {
+  if (includeAnswer) {
     base.answer = question.answerIndex;
     base.answerIndex = question.answerIndex;
     base.explanation = question.explanation ?? '';
@@ -281,26 +340,38 @@ export const serializeQuestion = (question: any, opts: { includeAnswer?: boolean
 };
 
 /** Student-facing question for an in-progress CBT session (never includes answers). */
-export const serializeCbtQuestion = (question: any, extra: Record<string, any> = {}) => ({
-  id: question.id,
-  examTypeSlug: question.examType?.slug ?? '',
-  examTypeName: question.examType?.name ?? '',
-  examYear: question.examYear?.year ?? null,
-  year: question.examYear?.year ?? null,
-  subjectId: question.subjectId,
-  subjectSlug: question.subject?.slug ?? '',
-  subjectName: question.subject?.name ?? '',
-  subjectIcon: question.subject?.icon ?? 'book-open',
-  questionType: displayQuestionType(question.questionType),
-  topicId: question.topicId ?? null,
-  topic: question.topic?.name ?? '',
-  topicSlug: question.topic?.slug ?? '',
-  question: question.question,
-  options: Array.isArray(question.options) ? question.options.map(String) : [],
-  diagramUrl: question.diagramUrl ?? null,
-  difficulty: displayDifficulty(question.difficulty),
-  ...extra,
-});
+export const serializeCbtQuestion = (question: any, extra: Record<string, any> = {}) => {
+  const format = normalizeQuestionFormat(question.questionFormat, question.questionType);
+  const topics = questionTopics(question);
+  return {
+    id: question.id,
+    examTypeSlug: question.examType?.slug ?? '',
+    examTypeName: question.examType?.name ?? '',
+    examYear: question.examYear?.year ?? null,
+    year: question.examYear?.year ?? null,
+    subjectId: question.subjectId,
+    subjectSlug: question.subject?.slug ?? '',
+    subjectName: question.subject?.name ?? '',
+    subjectIcon: question.subject?.icon ?? 'book-open',
+    questionType: displayQuestionType(question.questionType),
+    questionFormat: format,
+    questionFormatLabel: displayQuestionFormat(format),
+    answerConfig: stripAnswerConfigForStudent(format, question.answerConfig),
+    blankIds: format === 'FILL_BLANK' ? extractBlankIds(question.question) : [],
+    topicIds: topics.map((topic: any) => topic.id),
+    topics,
+    topicId: topics[0]?.id ?? null,
+    topic: topics[0]?.name ?? '',
+    topicSlug: topics[0]?.slug ?? '',
+    sharedContentId: question.sharedContentId ?? null,
+    sharedContent: questionShared(question),
+    question: question.question,
+    options: Array.isArray(question.options) ? question.options.map(String) : [],
+    diagramUrl: question.diagramUrl ?? null,
+    difficulty: displayDifficulty(question.difficulty),
+    ...extra,
+  };
+};
 
 export const serializePastQuestion = (question: any) =>
   serializeQuestion(question, { includeAnswer: true });

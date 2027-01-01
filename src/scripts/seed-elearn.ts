@@ -430,7 +430,7 @@ async function main() {
       examYearId,
       subjectId,
       questionType: 'OBJECTIVE' as QuestionType,
-      topicId,
+      questionFormat: 'MCQ_SINGLE' as const,
       question: q.question,
       options: q.options,
       answerIndex: Number(q.answer) || 0,
@@ -446,6 +446,13 @@ async function main() {
       create: { id: q.id, ...payload },
       update: payload,
     });
+    if (topicId) {
+      await prisma.questionTopic.upsert({
+        where: { questionId_topicId: { questionId: q.id, topicId } },
+        create: { questionId: q.id, topicId },
+        update: {},
+      });
+    }
     seededQuestionIds.push(q.id);
   }
   for (const q of EXTRA_QUESTIONS) {
@@ -459,12 +466,17 @@ async function main() {
     });
     const isObjective = q.questionType === 'OBJECTIVE';
     const topicId = await ensureTopic(subjectId, q.topic);
+    const questionFormat = !isObjective
+      ? q.questionType === 'PRACTICAL'
+        ? ('PRACTICAL' as const)
+        : ('THEORY' as const)
+      : ('MCQ_SINGLE' as const);
     const payload = {
       examTypeId,
       examYearId: examYear.id,
       subjectId,
       questionType: q.questionType,
-      topicId,
+      questionFormat,
       question: q.question,
       options: isObjective ? q.options ?? [] : [],
       answerIndex: isObjective ? Number(q.answerIndex ?? 0) : null,
@@ -480,6 +492,13 @@ async function main() {
       create: { id: q.id, ...payload },
       update: payload,
     });
+    if (topicId) {
+      await prisma.questionTopic.upsert({
+        where: { questionId_topicId: { questionId: q.id, topicId } },
+        create: { questionId: q.id, topicId },
+        update: {},
+      });
+    }
     seededQuestionIds.push(q.id);
   }
 

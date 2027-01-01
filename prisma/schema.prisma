@@ -117,11 +117,31 @@ model Subject {
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
-  lessons     Lesson[]
-  videos      VideoLesson[]
-  questions   Question[]
-  topics      Topic[]
-  threads     QaThread[]
+  lessons        Lesson[]
+  videos         VideoLesson[]
+  questions      Question[]
+  topics         Topic[]
+  sharedContents SharedContent[]
+  threads        QaThread[]
+}
+
+/// Reusable passage / data / diagram shared by several questions in a subject.
+model SharedContent {
+  id          String        @id @default(uuid())
+  subjectId   String
+  subject     Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  title       String
+  caption     String        @default("")
+  /// Rich Markdown body (text, tables, images, LaTeX formulas).
+  body        String        @default("")
+  status      ContentStatus @default(PUBLISHED)
+  createdById String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  questions Question[]
+
+  @@index([subjectId, status])
 }
 
 model Topic {
@@ -136,10 +156,22 @@ model Topic {
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
-  questions Question[]
+  questions QuestionTopic[]
 
   @@unique([subjectId, slug])
   @@index([subjectId, order])
+}
+
+/// Many-to-many topic assignment for a question.
+model QuestionTopic {
+  questionId String
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  topicId    String
+  topic      Topic    @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@id([questionId, topicId])
+  @@index([topicId])
 }
 
 model Lesson {
@@ -233,6 +265,16 @@ enum QuestionType {
   PRACTICAL
 }
 
+/// Fine-grained interaction format. questionType remains the broad category
+/// (OBJECTIVE for MCQ_SINGLE / MCQ_MULTIPLE / FILL_BLANK).
+enum QuestionFormat {
+  MCQ_SINGLE
+  MCQ_MULTIPLE
+  FILL_BLANK
+  THEORY
+  PRACTICAL
+}
+
 enum CbtMode {
   CUSTOM
   PRESET
@@ -287,9 +329,13 @@ model Question {
   examYear      ExamYear      @relation(fields: [examYearId], references: [id], onDelete: Restrict)
   subjectId     String
   subject       Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
-  questionType  QuestionType  @default(OBJECTIVE)
-  topicId       String?
-  topic         Topic?        @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  questionType   QuestionType   @default(OBJECTIVE)
+  questionFormat QuestionFormat @default(MCQ_SINGLE)
+  /// Format-specific answer data: MCQ_MULTIPLE { correctIndexes }, FILL_BLANK { blanks }.
+  answerConfig   Json?
+  sharedContentId String?
+  sharedContent  SharedContent? @relation(fields: [sharedContentId], references: [id], onDelete: SetNull)
+  /// Rich Markdown (LaTeX with $...$ / $$...$$; fill-blank tokens [[blank:1]]).
   question      String
   options       Json          @default("[]")
   answerIndex   Int?
@@ -302,11 +348,12 @@ model Question {
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
-  practiceLinks      PracticeExamQuestion[]
+  topics              QuestionTopic[]
+  practiceLinks       PracticeExamQuestion[]
   cbtSessionQuestions CbtSessionQuestion[]
 
   @@index([subjectId, status])
-  @@index([topicId])
+  @@index([sharedContentId])
   @@index([examTypeId, examYearId, subjectId, status], map: "Question_scope_idx")
 }
 
@@ -529,26 +576,53 @@ model QuestionScanJob {
   error       String?
   result      Json?
   usage       Json?
+  heartbeatAt DateTime?
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
 
-  pages QuestionScanPage[]
+  pages  QuestionScanPage[]
+  drafts QuestionScanDraft[]
 
   @@index([createdById, createdAt])
   @@index([status])
 }
 
 model QuestionScanPage {
-  id        String          @id @default(uuid())
-  jobId     String
-  job       QuestionScanJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
-  pageIndex Int
-  name      String
-  mimeType  String          @default("image/jpeg")
-  dataUrl   String
-  createdAt DateTime        @default(now())
+  id         String          @id @default(uuid())
+  jobId      String
+  job        QuestionScanJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  pageIndex  Int
+  name       String
+  mimeType   String          @default("image/jpeg")
+  dataUrl    String
+  status     String          @default("PENDING")
+  extracted  Json?
+  error      String?
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
 
   @@index([jobId, pageIndex])
+}
+
+/// One live, editable draft question produced by the scanner. Rows stream to
+/// the client as they progress and survive reloads / server restarts.
+model QuestionScanDraft {
+  id                  String          @id @default(uuid())
+  jobId               String
+  job                 QuestionScanJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  pageIndex           Int             @default(0)
+  position            Int             @default(0)
+  sourceQuestionNumber Int            @default(0)
+  /// EXTRACTED | SOLVING | READY | FAILED | IMPORTED
+  stage               String          @default("EXTRACTED")
+  data                Json
+  version             Int             @default(1)
+  importedQuestionId  String?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  @@index([jobId, pageIndex, position])
+  @@index([jobId, updatedAt])
 }
 
 // ─── Learner progress ──────────────────────────────────────────────────────────

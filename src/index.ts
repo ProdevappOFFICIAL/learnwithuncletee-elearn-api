@@ -9,6 +9,7 @@ import { isAllowedOrigin } from './utils/origins';
 import authRoutes from './modules/auth/auth.routes';
 import meRoutes from './modules/me/me.routes';
 import publicRoutes from './modules/public/public.routes';
+import { QuestionScanService } from './modules/assessment/question-scan.service';
 import adminRoutes from './modules/admin/admin.routes';
 
 process.on('unhandledRejection', (reason: unknown) => {
@@ -79,6 +80,7 @@ app.use(notFoundHandler);
 app.use(errorHandler);
 
 connectDatabase().then(() => {
+  QuestionScanService.startWorker();
   app.listen(appConfig.port, () => {
     console.log(`Learnwithuncletee Elearn API running on port ${appConfig.port}`);
     console.log(`Public: ${Constant.PUBLIC_ROUTER} | Console: ${Constant.ADMIN_ROUTER}`);

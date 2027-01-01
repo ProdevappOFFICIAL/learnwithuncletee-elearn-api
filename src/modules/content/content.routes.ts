@@ -5,6 +5,7 @@ import {
   LessonsService,
   NewsService,
   SettingsService,
+  SharedContentService,
   SubjectsService,
   TopicsService,
   VideosService,
@@ -81,6 +82,65 @@ router.delete(
   requirePermission('content.topics'),
   wrap(async (req, res) => {
     res.json({ success: true, message: 'Topic deleted.', data: await TopicsService.remove(String(req.params.id)) });
+  }),
+);
+
+// ── Shared materials (Shared Questions) ────────────────────────────────────────
+router.get(
+  '/shared-contents',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    listEnvelope(res, await SharedContentService.list(req.query));
+  }),
+);
+router.post(
+  '/shared-contents',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.status(201).json({
+      success: true,
+      message: 'Shared question created.',
+      data: await SharedContentService.create(req.body ?? {}, req.elearn!.userId),
+    });
+  }),
+);
+router.post(
+  '/shared-contents/:id/questions',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      data: await SharedContentService.assignQuestions(String(req.params.id), req.body ?? {}),
+    });
+  }),
+);
+router.get(
+  '/shared-contents/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({ success: true, data: await SharedContentService.get(String(req.params.id)) });
+  }),
+);
+router.patch(
+  '/shared-contents/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      message: 'Shared question updated.',
+      data: await SharedContentService.update(String(req.params.id), req.body ?? {}),
+    });
+  }),
+);
+router.delete(
+  '/shared-contents/:id',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      message: 'Shared question deleted.',
+      data: await SharedContentService.remove(String(req.params.id)),
+    });
   }),
 );
 

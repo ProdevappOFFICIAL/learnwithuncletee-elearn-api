@@ -5,6 +5,7 @@ import {
   parseClock,
   serializeArticle,
   serializeLesson,
+  serializeSharedContent,
   serializeSubject,
   serializeTopic,
   serializeUpcomingExam,
@@ -112,33 +113,75 @@ const topicSlugFor = async (subjectId: string, name: string, excludeId?: string 
   return `${base}-${n}`;
 };
 
-export const resolveTopicId = async (
+/** Find a topic by name in a subject, creating it when missing. */
+export const ensureTopicByName = async (subjectId: string, rawName: string): Promise<string | null> => {
+  const name = String(rawName ?? '').trim().slice(0, 120);
+  if (!name) return null;
+  const existing = await prisma.topic.findFirst({
+    where: { subjectId, name: { equals: name, mode: 'insensitive' } },
+  });
+  if (existing) return existing.id;
+  const created = await prisma.topic.create({
+    data: { subjectId, name, slug: await topicSlugFor(subjectId, name) },
+  });
+  return created.id;
+};
+
+/**
+ * Resolve the topic set for a question. Supports the new multi-topic shape
+ * (`topicIds`, optional confirmed `newTopics` names) and legacy `topicId` /
+ * `topic` inputs.
+ */
+export const resolveTopicIds = async (
   input: any,
   subjectId: string,
-  existingTopicId?: string | null,
-): Promise<string | null> => {
-  if (input?.topicId !== undefined) {
-    const raw = input.topicId;
-    if (raw === null || raw === '') return null;
-    const topic = await prisma.topic.findUnique({ where: { id: String(raw) } });
+  existingIds: string[] = [],
+): Promise<string[]> => {
+  const hasExplicit =
+    input?.topicIds !== undefined ||
+    input?.topics !== undefined ||
+    input?.newTopics !== undefined ||
+    input?.topicId !== undefined ||
+    input?.topic !== undefined;
+  if (!hasExplicit) return Array.from(new Set(existingIds));
+
+  const ids: string[] = [];
+  const rawIds: unknown[] = [];
+  if (Array.isArray(input?.topicIds)) rawIds.push(...input.topicIds);
+  if (Array.isArray(input?.topics)) rawIds.push(...input.topics);
+  if (!Array.isArray(input?.topicIds) && !Array.isArray(input?.topics) && input?.topicId !== undefined) {
+    if (input.topicId !== null && input.topicId !== '') rawIds.push(input.topicId);
+  }
+  for (const raw of rawIds) {
+    const value = typeof raw === 'object' && raw ? (raw as any).id : raw;
+    if (!value) continue;
+    const topic = await prisma.topic.findUnique({ where: { id: String(value) } });
     if (!topic || topic.subjectId !== subjectId) {
-      throw { status: 400, message: 'Selected topic does not belong to this subject.' };
+      throw { status: 400, message: 'One of the selected topics does not belong to this subject.' };
     }
-    return topic.id;
+    ids.push(topic.id);
   }
-  if (input?.topic !== undefined && typeof input.topic === 'string') {
-    const name = input.topic.trim().slice(0, 120);
-    if (!name) return null;
-    const existing = await prisma.topic.findFirst({
-      where: { subjectId, name: { equals: name, mode: 'insensitive' } },
-    });
-    if (existing) return existing.id;
-    const created = await prisma.topic.create({
-      data: { subjectId, name, slug: await topicSlugFor(subjectId, name) },
-    });
-    return created.id;
+
+  const newNames: string[] = [];
+  if (Array.isArray(input?.newTopics)) {
+    newNames.push(...input.newTopics.map((name: any) => String(name ?? '').trim()).filter(Boolean));
   }
-  return existingTopicId ?? null;
+  if (typeof input?.topic === 'string' && input.topic.trim()) newNames.push(input.topic.trim());
+
+  for (const rawName of newNames) {
+    const name = rawName.slice(0, 120);
+    if (!name) continue;
+    if (Array.isArray(input?.newTopics)) {
+      const id = await ensureTopicByName(subjectId, name);
+      if (id) ids.push(id);
+    } else if (ids.length === 0 && input?.topicIds === undefined && input?.topics === undefined) {
+      // Legacy single `topic` string behaviour: only create when no IDs were given.
+      const id = await ensureTopicByName(subjectId, name);
+      if (id) ids.push(id);
+    }
+  }
+
+  return Array.from(new Set(ids));
 };
 
 // ─── Subjects ──────────────────────────────────────────────────────────────────
@@ -337,6 +380,136 @@ export const TopicsService = {
     }
     await prisma.topic.delete({ where: { id } });
     return { deleted: true };
+  },
+};
+
+// ─── Shared materials (Shared Questions) ──────────────────────────────────────
+
+const sharedContentInclude = {
+  subject: true,
+  _count: { select: { questions: true } },
+} as const;
+
+export const SharedContentService = {
+  async list(query: any = {}) {
+    const where: any = {};
+    if (query.subjectId) where.subjectId = String(query.subjectId);
+    else if (query.subjectSlug || query.subject) where.subject = { slug: String(query.subjectSlug ?? query.subject) };
+    if (query.status && ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(query.status).toUpperCase())) {
+      where.status = String(query.status).toUpperCase();
+    }
+    const q = String(query.q ?? '').trim();
+    if (q) {
+      where.OR = [
+        { title: { contains: q, mode: 'insensitive' } },
+        { caption: { contains: q, mode: 'insensitive' } },
+        { body: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+    const orderBy = [{ updatedAt: 'desc' as const }];
+    if (wantsPagination(query)) {
+      const { page, limit, skip } = parsePaging(query);
+      const [total, rows] = await Promise.all([
+        prisma.sharedContent.count({ where }),
+        prisma.sharedContent.findMany({ where, include: sharedContentInclude, orderBy, skip, take: limit }),
+      ]);
+      return { rows: rows.map(serializeSharedContent), meta: pagedMeta(total, page, limit) } satisfies PagedResult<any>;
+    }
+    const rows = await prisma.sharedContent.findMany({ where, include: sharedContentInclude, orderBy });
+    return rows.map(serializeSharedContent);
+  },
+
+  async get(id: string) {
+    const row = await prisma.sharedContent.findUnique({ where: { id }, include: sharedContentInclude });
+    if (!row) throw { status: 404, message: 'Shared question not found.' };
+    return serializeSharedContent(row);
+  },
+
+  async create(input: any, actorId?: string | null) {
+    const title = String(input?.title ?? '').trim().slice(0, 200);
+    if (!title) throw { status: 400, message: 'Shared question title is required.' };
+    const subject = await resolveSubject(input);
+    const body = String(input?.body ?? '').trim();
+    if (body.length > 2_000_000) throw { status: 400, message: 'Shared content is too large. Keep it under 2 MB.' };
+    const row = await prisma.sharedContent.create({
+      data: {
+        subjectId: subject.id,
+        title,
+        caption: String(input?.caption ?? '').trim().slice(0, 500),
+        body,
+        status: parseStatus(input?.status, 'PUBLISHED'),
+        createdById: actorId ?? null,
+      },
+      include: sharedContentInclude,
+    });
+    return serializeSharedContent(row);
+  },
+
+  async update(id: string, input: any) {
+    const existing = await prisma.sharedContent.findUnique({ where: { id } });
+    if (!existing) throw { status: 404, message: 'Shared question not found.' };
+    const data: any = {};
+    if (input?.title !== undefined) {
+      const title = String(input.title).trim().slice(0, 200);
+      if (!title) throw { status: 400, message: 'Shared question title is required.' };
+      data.title = title;
+    }
+    if (input?.caption !== undefined) data.caption = String(input.caption ?? '').trim().slice(0, 500);
+    if (input?.body !== undefined) {
+      const body = String(input.body ?? '').trim();
+      if (body.length > 2_000_000) throw { status: 400, message: 'Shared content is too large. Keep it under 2 MB.' };
+      data.body = body;
+    }
+    if (input?.status !== undefined) data.status = parseStatus(input.status, existing.status as any);
+    const row = await prisma.sharedContent.update({ where: { id }, data, include: sharedContentInclude });
+    return serializeSharedContent(row);
+  },
+
+  async remove(id: string) {
+    const existing = await prisma.sharedContent.findUnique({
+      where: { id },
+      include: { _count: { select: { questions: true } } },
+    });
+    if (!existing) throw { status: 404, message: 'Shared question not found.' };
+    if (existing._count.questions > 0) {
+      throw {
+        status: 409,
+        message: `This shared question is linked to ${existing._count.questions} question(s). Unassign them first.`,
+      };
+    }
+    await prisma.sharedContent.delete({ where: { id } });
+    return { deleted: true };
+  },
+
+  async assignQuestions(id: string, input: any) {
+    const shared = await prisma.sharedContent.findUnique({ where: { id } });
+    if (!shared) throw { status: 404, message: 'Shared question not found.' };
+    const action = String(input?.action ?? 'assign').trim().toLowerCase() === 'unassign' ? 'unassign' : 'assign';
+    const ids: string[] = Array.from(
+      new Set((Array.isArray(input?.questionIds) ? input.questionIds : []).map((qid: any) => String(qid ?? '')).filter(Boolean)),
+    );
+    if (ids.length === 0) throw { status: 400, message: 'Select at least one question.' };
+    if (ids.length > 500) throw { status: 400, message: 'Select 500 questions or fewer at a time.' };
+    const succeeded: string[] = [];
+    const failed: Array<{ id: string; message: string }> = [];
+    for (const qid of ids) {
+      const question = await prisma.question.findUnique({ where: { id: qid }, select: { id: true, subjectId: true, sharedContentId: true } });
+      if (!question) {
+        failed.push({ id: qid, message: 'Question not found.' });
+        continue;
+      }
+      if (question.subjectId !== shared.subjectId) {
+        failed.push({ id: qid, message: 'Question belongs to a different subject.' });
+        continue;
+      }
+      if (action === 'assign') {
+        await prisma.question.update({ where: { id: qid }, data: { sharedContentId: id } });
+      } else if (question.sharedContentId === id) {
+        await prisma.question.update({ where: { id: qid }, data: { sharedContentId: null } });
+      }
+      succeeded.push(qid);
+    }
+    return { succeeded, failed };
   },
 };
 
