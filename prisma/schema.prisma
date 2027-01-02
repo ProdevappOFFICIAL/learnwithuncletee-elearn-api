@@ -605,8 +605,9 @@ model QuestionScanJob {
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
 
-  pages  QuestionScanPage[]
-  drafts QuestionScanDraft[]
+  pages       QuestionScanPage[]
+  drafts      QuestionScanDraft[]
+  sharedDrafts QuestionScanSharedDraft[]
 
   @@index([createdById, createdAt])
   @@index([status])
@@ -648,6 +649,32 @@ model QuestionScanDraft {
 
   @@index([jobId, pageIndex, position])
   @@index([jobId, updatedAt])
+}
+
+/// A shared passage / table / data set / diagram detected in a scan job and
+/// linked to one or more draft questions before import.
+model QuestionScanSharedDraft {
+  id                      String   @id @default(uuid())
+  jobId                   String
+  job                     QuestionScanJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  key                     String
+  title                   String   @default("")
+  caption                 String   @default("")
+  /// Rich Markdown body (passage, table, data). Cropped diagram is embedded as
+  /// Markdown image on import so SharedContent needs no schema change.
+  body                    String   @default("")
+  diagramUrl              String?
+  diagramDescription      String   @default("")
+  pageIndex               Int      @default(0)
+  sourceQuestionNumbers   Json?
+  contentStatus           String   @default("DRAFT")
+  importedSharedContentId String?
+  version                 Int      @default(1)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  @@unique([jobId, key])
+  @@index([jobId, pageIndex])
 }
 
 // ─── Learner progress ──────────────────────────────────────────────────────────

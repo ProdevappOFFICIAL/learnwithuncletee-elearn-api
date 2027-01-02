@@ -13,6 +13,7 @@ import {
 import { listEnvelope } from '../../utils/pagination';
 import { QuestionScanService, subscribeScanJob } from './question-scan.service';
 import { QuestionAiService } from './question-ai.service';
+import { QuestionScanChatService } from './question-scan-chat.service';
 
 const router = Router();
 
@@ -348,6 +349,83 @@ router.patch(
       ),
     });
   }),
+);
+router.get(
+  '/question-scans/:id/pages/:pageIndex/image',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      data: await QuestionScanService.pageImage(String(req.params.id), Number(req.params.pageIndex)),
+    });
+  }),
+);
+router.patch(
+  '/question-scans/:id/shared-drafts/:sharedDraftId',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      message: 'Shared material draft updated.',
+      data: await QuestionScanService.updateSharedDraft(
+        String(req.params.id),
+        String(req.params.sharedDraftId),
+        req.body ?? {},
+      ),
+    });
+  }),
+);
+router.delete(
+  '/question-scans/:id/shared-drafts/:sharedDraftId',
+  requirePermission('assessments.questions'),
+  wrap(async (req, res) => {
+    res.json({
+      success: true,
+      message: 'Shared material draft removed.',
+      data: await QuestionScanService.removeSharedDraft(
+        String(req.params.id),
+        String(req.params.sharedDraftId),
+      ),
+    });
+  }),
+);
+router.post(
+  '/question-scans/:id/chat/stream',
+  requirePermission('assessments.questions'),
+  async (req, res, next) => {
+    try {
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+      let aborted = false;
+      res.on('close', () => {
+        aborted = true;
+      });
+      const heartbeat = setInterval(() => {
+        if (aborted) return;
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          /* response closed */
+        }
+      }, 15_000);
+      try {
+        await QuestionScanChatService.stream(
+          String(req.params.id),
+          req.body ?? {},
+          res,
+          () => aborted,
+        );
+      } finally {
+        clearInterval(heartbeat);
+      }
+    } catch (err) {
+      next(err);
+    }
+  },
 );
 router.post(
   '/question-scans/:id/retry',
